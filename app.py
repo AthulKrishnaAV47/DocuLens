@@ -91,7 +91,8 @@ if uploaded_file is not None:
         original_bgr,
         corners=active_corners if use_crop else None,
         preset=preset,
-        crop=use_crop
+        crop=use_crop,
+        return_steps=True,
     )
     elapsed_ms = (time.perf_counter() - t0) * 1000
 
@@ -105,6 +106,85 @@ if uploaded_file is not None:
         f"**Quality:** {diag['advice']} | "
         f"**Time:** {elapsed_ms:.0f} ms"
     )
+
+    # Intermediate Processing Steps (1s-per-image Slideshow at the top)
+    steps = out.get("intermediate_steps", {})
+    if steps:
+        ordered_stages = [
+            ("grayscale_blurred", "1. Grayscale & Blur"),
+            ("edge_map", "2. Edge / Mask Map"),
+            ("detected_contour", "3. Detected Boundary"),
+            ("warped", "4. Perspective Warp"),
+            ("illumination_normalized", "5. Lighting / Shadow Normalization"),
+            ("shadow_removed", "5. Lighting / Shadow Normalization"),
+            ("final", "6. Final Output"),
+        ]
+        visible_stages = [
+            (
+                label,
+                cv2.cvtColor(steps[key], cv2.COLOR_BGR2RGB)
+                if len(steps[key].shape) == 3
+                else steps[key],
+            )
+            for key, label in ordered_stages
+            if key in steps
+        ]
+
+        file_sig = f"{uploaded_file.name}_{uploaded_file.size}_{out['preset']}_{use_crop}"
+        if st.session_state.get("slideshow_sig") != file_sig:
+            st.session_state["slideshow_sig"] = file_sig
+            st.session_state["slideshow_idx"] = 0
+            st.session_state.setdefault("slideshow_playing", True)
+
+        @st.fragment(run_every=3.0)
+        def render_steps_slideshow(stages: list):
+            if not stages:
+                return
+            playing = st.session_state.get("slideshow_playing", True)
+            idx = min(st.session_state.get("slideshow_idx", 0), len(stages) - 1)
+
+            c_prev, c_play, c_next, c_replay, c_info = st.columns([1, 1, 1, 1, 4])
+            with c_prev:
+                if st.button("⏮ Prev", key="ss_prev"):
+                    idx = max(0, idx - 1)
+                    st.session_state["slideshow_idx"] = idx
+                    st.session_state["slideshow_playing"] = False
+                    playing = False
+            with c_play:
+                toggle_label = "⏸ Pause" if playing else "▶ Play"
+                if st.button(toggle_label, key="ss_toggle"):
+                    playing = not playing
+                    st.session_state["slideshow_playing"] = playing
+            with c_next:
+                if st.button("Next ⏭", key="ss_next"):
+                    idx = min(len(stages) - 1, idx + 1)
+                    st.session_state["slideshow_idx"] = idx
+                    st.session_state["slideshow_playing"] = False
+                    playing = False
+            with c_replay:
+                if st.button("🔁 Replay", key="ss_replay"):
+                    idx = 0
+                    st.session_state["slideshow_idx"] = 0
+                    st.session_state["slideshow_playing"] = True
+                    playing = True
+            with c_info:
+                label, _ = stages[idx]
+                status_txt = "" if playing or idx < len(stages) - 1 else " (Finished)"
+                st.markdown(f"**Step {idx + 1} / {len(stages)} — {label}{status_txt}**")
+
+            label, img_disp = stages[idx]
+            _, mid_col, _ = st.columns([1.2, 2.0, 1.2])
+            with mid_col:
+                st.image(img_disp, caption=label, width=380)
+
+            if playing:
+                if idx < len(stages) - 1:
+                    st.session_state["slideshow_idx"] = idx + 1
+                else:
+                    st.session_state["slideshow_playing"] = False
+
+        with st.expander("Intermediate Processing Steps (Slideshow — 3s/image)", expanded=True):
+            render_steps_slideshow(visible_stages)
 
     # Side-by-side preview (shows live crop box on Original when cropping is enabled)
     col1, col2 = st.columns(2)
