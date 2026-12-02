@@ -1,6 +1,6 @@
 import cv2
 import numpy as np
-from detection import detect_corners, warp_from_corners
+from detection import _draw_detected_contour, detect_corners, warp_from_corners
 
 
 class DocuLensEngine:
@@ -70,14 +70,14 @@ class DocuLensEngine:
         norm = (gray.astype(np.float32) / np.maximum(bg, 15.0)) * 255.0
         return np.clip(norm, 0, 255).astype(np.uint8)
 
-    def apply_color_scan(self, bgr_image: np.ndarray) -> np.ndarray:
+    def apply_color_scan(self, bgr_image: np.ndarray, return_steps: bool = False):
         """
         Preset 1 (Default): Clean, halo-free illumination-normalized color scan.
         Neutralizes shadows and lighting casts to smooth neutral white paper
         while keeping text crisp and colored logos/ink rich and natural.
         """
         if len(bgr_image.shape) == 2:
-            return self.apply_bw_crisp(bgr_image)
+            return self.apply_bw_crisp(bgr_image, return_steps=return_steps)
 
         # 1. Estimate smooth per-channel illumination field for paper white-balance
         bg_bgr = self._estimate_background(bgr_image).astype(np.float32)
@@ -118,9 +118,12 @@ class DocuLensEngine:
         a_clean = np.clip(128.0 + (a.astype(np.float32) - 128.0) * chroma_keep, 0, 255).astype(np.uint8)
         b_clean = np.clip(128.0 + (b.astype(np.float32) - 128.0) * chroma_keep, 0, 255).astype(np.uint8)
 
-        return cv2.cvtColor(cv2.merge([l_final, a_clean, b_clean]), cv2.COLOR_LAB2BGR)
+        final_bgr = cv2.cvtColor(cv2.merge([l_final, a_clean, b_clean]), cv2.COLOR_LAB2BGR)
+        if return_steps:
+            return final_bgr, {"illumination_normalized": balanced}
+        return final_bgr
 
-    def apply_bw_crisp(self, image: np.ndarray) -> np.ndarray:
+    def apply_bw_crisp(self, image: np.ndarray, return_steps: bool = False):
         """
         Preset 2: Illumination-normalized Sauvola adaptive B&W scan.
         Produces razor-sharp text with clean white margins and intact thin strokes.
@@ -142,18 +145,21 @@ class DocuLensEngine:
         sauvola_t = mean * (1.0 + 0.18 * (std / 128.0 - 1.0))
         is_text = (img_f < sauvola_t) & ((std > 6.0) | (img_f < 145.0))
         bw = np.where(is_text, np.uint8(0), np.uint8(255))
+        if return_steps:
+            return bw, {"shadow_removed": norm}
         return bw
 
-    def enhance(self, image: np.ndarray, preset: str = "color_scan") -> np.ndarray:
+    def enhance(self, image: np.ndarray, preset: str = "color_scan", return_steps: bool = False):
         """
         Applies the selected enhancement preset.
         preset: 'color_scan' | 'bw_crisp' | 'original'
         """
         if preset == "bw_crisp":
-            return self.apply_bw_crisp(image)
+            return self.apply_bw_crisp(image, return_steps=return_steps)
         if preset == "original":
-            return image.copy()
-        return self.apply_color_scan(image)
+            out = image.copy()
+            return (out, {}) if return_steps else out
+        return self.apply_color_scan(image, return_steps=return_steps)
 
 
 _engine = DocuLensEngine()
@@ -164,32 +170,53 @@ def process_scan(
     corners: list | None = None,
     preset: str = "color_scan",
     crop: bool = True,
+    return_steps: bool = False,
 ) -> dict:
     """
     Production entry point for backend/frontend integration.
     - crop=True + corners provided: warps using user-adjusted corners.
     - crop=True + corners=None: auto-detects (falls back to full image if missed).
     - crop=False: enhances the full uncropped image.
+    - return_steps=True: includes 'intermediate_steps' dict in the response.
     """
     target = image
     was_cropped = False
+    steps: dict = {}
 
     if crop:
         if corners is not None:
+            if return_steps:
+                _, _, det_steps = detect_corners(image, return_steps=True)
+                det_steps["detected_contour"] = _draw_detected_contour(image, corners)
+                steps.update(det_steps)
             target = warp_from_corners(image, corners)
             was_cropped = True
         else:
-            auto_corners, detected = detect_corners(image)
+            if return_steps:
+                auto_corners, detected, det_steps = detect_corners(image, return_steps=True)
+                steps.update(det_steps)
+            else:
+                auto_corners, detected = detect_corners(image)
             if detected:
                 target = warp_from_corners(image, auto_corners)
                 was_cropped = True
 
-    enhanced = _engine.enhance(target, preset=preset)
+    if return_steps:
+        steps["warped"] = target.copy()
+        enhanced, enh_steps = _engine.enhance(target, preset=preset, return_steps=True)
+        steps.update(enh_steps)
+        steps["final"] = enhanced
+    else:
+        enhanced = _engine.enhance(target, preset=preset)
+
     diagnostics = _engine.analyze_quality(target)
 
-    return {
+    result = {
         "enhanced_image": enhanced,
         "cropped": was_cropped,
         "preset": preset,
         "diagnostics": diagnostics,
     }
+    if return_steps:
+        result["intermediate_steps"] = steps
+    return result
