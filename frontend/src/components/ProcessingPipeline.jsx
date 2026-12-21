@@ -183,6 +183,11 @@ function PresentationStageSlide({ stage, totalSteps, job, originalUrl, onInspect
 
   const stageImgUrl =
     stageImageId === "original" && originalUrl ? originalUrl : resolvedStageUrl;
+
+  useEffect(() => {
+    setImgError(false);
+  }, [stageImgUrl]);
+
   const effectiveImgError = imgError || Boolean(hookError);
 
   const narrative = useMemo(() => getStageNarrative(stage, job), [stage, job]);
@@ -783,6 +788,7 @@ function ProcessingPipeline({
           </div>
         ) : (
           <PresentationStageSlide
+            key={`${job.job_id}_${job.run_version}_${activeStage.id}`}
             stage={activeStage}
             totalSteps={totalStages}
             job={job}

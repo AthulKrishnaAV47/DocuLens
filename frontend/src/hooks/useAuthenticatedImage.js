@@ -27,22 +27,26 @@ export function useAuthenticatedImage(job, stageId, cacheBust = "") {
       ? getStageImageUrl(jobId, stageId, cacheBust)
       : null;
 
-  const [blobUrl, setBlobUrl] = useState(null);
+  const requestKey = firebaseMode
+    ? `${jobId || ""}|${stageId || ""}|${storagePath || ""}|${cacheBust || ""}`
+    : "";
+
+  const [blobState, setBlobState] = useState({ key: "", url: null });
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(null);
+  const [errorState, setErrorState] = useState({ key: "", message: null });
 
   useEffect(() => {
     if (!firebaseMode) {
-      setBlobUrl(null);
+      setBlobState({ key: "", url: null });
       setLoading(false);
-      setError(null);
+      setErrorState({ key: "", message: null });
       return undefined;
     }
 
     if (!storagePath && (!jobId || !stageId)) {
-      setBlobUrl(null);
+      setBlobState({ key: requestKey, url: null });
       setLoading(false);
-      setError(null);
+      setErrorState({ key: requestKey, message: null });
       return undefined;
     }
 
@@ -50,17 +54,18 @@ export function useAuthenticatedImage(job, stageId, cacheBust = "") {
     // job.storage_paths[stageId] instead of issuing a local Flask /results/<stage>
     // request that would transiently 404 while the worker is still uploading.
     if (hasStoragePathsMap && !storagePath) {
-      setBlobUrl(null);
+      setBlobState({ key: requestKey, url: null });
       setLoading(true);
-      setError(null);
+      setErrorState({ key: requestKey, message: null });
       return undefined;
     }
 
     let cancelled = false;
     let createdUrl = null;
     const controller = new AbortController();
+    setBlobState({ key: requestKey, url: null });
     setLoading(true);
-    setError(null);
+    setErrorState({ key: requestKey, message: null });
 
     const loadBlob = async () => {
       if (storagePath) {
@@ -82,14 +87,17 @@ export function useAuthenticatedImage(job, stageId, cacheBust = "") {
       .then((blob) => {
         if (cancelled) return;
         createdUrl = URL.createObjectURL(blob);
-        setBlobUrl(createdUrl);
+        setBlobState({ key: requestKey, url: createdUrl });
         setLoading(false);
       })
       .catch((err) => {
         if (cancelled || err?.name === "AbortError") return;
-        setBlobUrl(null);
+        setBlobState({ key: requestKey, url: null });
         setLoading(false);
-        setError(err?.message || "Could not load authenticated preview.");
+        setErrorState({
+          key: requestKey,
+          message: err?.message || "Could not load authenticated preview.",
+        });
       });
 
     return () => {
@@ -99,12 +107,17 @@ export function useAuthenticatedImage(job, stageId, cacheBust = "") {
         URL.revokeObjectURL(createdUrl);
       }
     };
-  }, [firebaseMode, hasStoragePathsMap, storagePath, jobId, stageId, cacheBust]);
+  }, [firebaseMode, hasStoragePathsMap, storagePath, jobId, stageId, cacheBust, requestKey]);
+
+  const activeBlobUrl =
+    firebaseMode && blobState.key === requestKey ? blobState.url : null;
+  const activeError =
+    firebaseMode && errorState.key === requestKey ? errorState.message : null;
 
   return {
-    url: firebaseMode ? blobUrl : openAuthUrl,
+    url: firebaseMode ? activeBlobUrl : openAuthUrl,
     loading: firebaseMode ? loading : false,
-    error: firebaseMode ? error : null,
+    error: firebaseMode ? activeError : null,
   };
 }
 
