@@ -335,10 +335,16 @@ def _parse_bool(value: str | None, default: bool = False) -> bool:
 def serve_index():
     if (FRONTEND_DIST_DIR / "index.html").is_file():
         return send_from_directory(str(FRONTEND_DIST_DIR), "index.html", max_age=0)
-    return jsonify({
-        "service": "doculens-flask-api",
-        "message": "Flask API is running. Start the React dev server (`npm run dev` in frontend/) or build production assets (`npm run build`).",
-    })
+    html = (
+        "<!doctype html>"
+        '<html lang="en"><head><meta charset="utf-8" />'
+        "<title>DocuLens API</title></head>"
+        "<body><h1>DocuLens Flask API</h1>"
+        "<p>Flask API is running. Start the React dev server "
+        "(<code>npm run dev</code> in <code>frontend/</code>) or build production assets "
+        "(<code>npm run build</code>).</p></body></html>"
+    )
+    return Response(html, status=200, mimetype="text/html")
 
 
 # ---------------------------------------------------------------------------
