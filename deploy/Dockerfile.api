@@ -1,0 +1,47 @@
+# DocuLens — Production Cloud Run API Service (1 GiB RAM, 1 vCPU, min-instances=0)
+# D-08 Memory Safety: In STORAGE_BACKEND=firebase + DB_BACKEND=firestore mode,
+# /api/upload inspects image headers lazily via Pillow and uploads raw bytes directly
+# to Firebase Storage WITHOUT calling cv2.imdecode() on 36 MP images.
+# Full-resolution OpenCV processing runs exclusively in the 4 GiB Cloud Run Job worker.
+
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PORT=8080 \
+    AUTH_ENABLED=true \
+    AUTH_MODE=firebase \
+    DB_BACKEND=firestore \
+    STORAGE_BACKEND=firebase \
+    TASK_DISPATCH_MODE=cloud_run_jobs
+
+WORKDIR /app
+
+# Runtime libraries required by opencv-python-headless / Pillow
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libglib2.0-0 \
+    libgl1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Python dependencies
+COPY requirements.txt /app/requirements.txt
+COPY backend/requirements.txt /app/backend/requirements.txt
+RUN pip install --upgrade pip \
+    && pip install -r /app/requirements.txt \
+    && pip install -r /app/backend/requirements.txt \
+    && pip install gunicorn
+
+# Copy untouched core OpenCV modules (needed for legacy 12 MP routes / imports) & Flask backend
+COPY detection.py dip_engine.py /app/
+COPY backend/ /app/backend/
+
+# Non-root execution
+RUN useradd --create-home --shell /bin/bash doculens \
+    && chown -R doculens:doculens /app
+USER doculens
+
+EXPOSE 8080
+
+# Short HTTP timeout (60s) — API never runs 1-hour OpenCV jobs inline
+CMD ["sh", "-c", "exec gunicorn --chdir /app/backend --bind 0.0.0.0:${PORT:-8080} --worker-class gthread --workers 1 --threads 8 --timeout 60 --graceful-timeout 30 app:app"]

@@ -1,0 +1,177 @@
+/* ==========================================================================
+   DocuLens Design Tokens — Minimalist Commercial Document Product
+   Typography: Geist (UI) · Manrope (Headings) · JetBrains Mono (Diagnostics)
+   ========================================================================== */
+
+:root {
+  /* ---- Neutrals --------------------------------------------------------- */
+  --color-bg: #fafafb;
+  --color-surface: #ffffff;
+  --color-surface-subtle: #f3f4f6;
+  --color-surface-hover: #f9fafb;
+  --color-border: #e5e7eb;
+  --color-border-strong: #d1d5db;
+
+  --color-text: #111827;
+  --color-text-2: #6b7280;
+  --color-text-3: #9ca3af;
+  --color-text-inverse: #ffffff;
+
+  /* ---- Brand & Status --------------------------------------------------- */
+  --color-primary: #2563eb;
+  --color-primary-hover: #1d4ed8;
+  --color-primary-active: #1e40af;
+  --color-primary-50: #eff6ff;
+  --color-primary-100: #dbeafe;
+  --color-primary-text: #1d4ed8;
+
+  --color-success: #16a34a;
+  --color-success-50: #f0fdf4;
+  --color-success-text: #15803d;
+
+  --color-warning: #f59e0b;
+  --color-warning-50: #fffbeb;
+  --color-warning-text: #b45309;
+
+  --color-error: #dc2626;
+  --color-error-50: #fef2f2;
+  --color-error-text: #b91c1c;
+
+  /* ---- Document Lightbox (Dark Canvas for Advanced Boundary Editing) ---- */
+  --canvas-bg: #181e29;
+  --canvas-bg-2: #222a3a;
+  --canvas-border: #2b3548;
+  --canvas-text: #cbd5e1;
+  --canvas-mask: rgba(9, 12, 20, 0.58);
+  --canvas-boundary: #60a5fa;
+  --canvas-boundary-fill: rgba(96, 165, 250, 0.1);
+  --canvas-handle-fill: #ffffff;
+  --canvas-handle-ring: #2563eb;
+
+  /* ---- Typography ------------------------------------------------------- */
+  --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-heading: "Manrope", "Geist", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --text-display: 700 32px/40px var(--font-heading);
+  --text-h1: 700 24px/32px var(--font-heading);
+  --text-h2: 600 18px/26px var(--font-heading);
+  --text-h3: 600 15px/22px var(--font-heading);
+  --text-body: 400 14px/22px var(--font-sans);
+  --text-small: 400 13px/20px var(--font-sans);
+  --text-caption: 500 12px/16px var(--font-sans);
+  --text-button: 500 13.5px/20px var(--font-sans);
+  --text-mono: 400 12px/16px var(--font-mono);
+
+  --tracking-display: -0.025em;
+  --tracking-heading: -0.015em;
+  --tracking-caption: 0.03em;
+
+  /* ---- Spacing (4px base) ---------------------------------------------- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  /* ---- Radius ----------------------------------------------------------- */
+  --radius-sm: 7px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  /* ---- Elevation -------------------------------------------------------- */
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.07), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(15, 23, 42, 0.04);
+  --shadow-lg: 0 22px 50px rgba(15, 23, 42, 0.14);
+  --focus-ring: 0 0 0 3px rgba(37, 99, 235, 0.22);
+
+  /* ---- Motion ----------------------------------------------------------- */
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* ---- Layout ----------------------------------------------------------- */
+  --navbar-bg: rgba(255, 255, 255, 0.94);
+  --skeleton-shine: #e9eef5;
+  --navbar-height: 56px;
+  --sidebar-width: 224px;
+  --sidebar-width-collapsed: 64px;
+  --content-max: 1320px;
+  --control-height-sm: 32px;
+  --control-height-md: 36px;
+  --control-height-lg: 42px;
+}
+
+/* ==========================================================================
+   Dark Theme — Slate Surface Hierarchy with WCAG-Accessible Contrast
+   Document images remain completely unmodified (no dimming or color filters).
+   ========================================================================== */
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* ---- Neutrals --------------------------------------------------------- */
+  --color-bg: #0b1120;
+  --color-surface: #111827;
+  --color-surface-subtle: #1e293b;
+  --color-surface-hover: #1f2937;
+  --color-border: #263244;
+  --color-border-strong: #37465c;
+
+  --color-text: #f1f5f9;
+  --color-text-2: #94a3b8;
+  --color-text-3: #64748b;
+  --color-text-inverse: #ffffff;
+
+  /* ---- Brand & Status --------------------------------------------------- */
+  --color-primary: #3b82f6;
+  --color-primary-hover: #2563eb;
+  --color-primary-active: #1d4ed8;
+  --color-primary-50: rgba(59, 130, 246, 0.14);
+  --color-primary-100: rgba(59, 130, 246, 0.24);
+  --color-primary-text: #93c5fd;
+
+  --color-success: #22c55e;
+  --color-success-50: rgba(34, 197, 94, 0.14);
+  --color-success-text: #86efac;
+
+  --color-warning: #f59e0b;
+  --color-warning-50: rgba(245, 158, 11, 0.14);
+  --color-warning-text: #fcd34d;
+
+  --color-error: #ef4444;
+  --color-error-50: rgba(239, 68, 68, 0.14);
+  --color-error-text: #fca5a5;
+
+  /* ---- Document Lightbox ------------------------------------------------ */
+  --canvas-bg: #060a14;
+  --canvas-bg-2: #0f172a;
+  --canvas-border: #1e293b;
+  --canvas-text: #cbd5e1;
+  --canvas-mask: rgba(2, 6, 14, 0.66);
+  --canvas-boundary: #60a5fa;
+  --canvas-boundary-fill: rgba(96, 165, 250, 0.12);
+  --canvas-handle-fill: #ffffff;
+  --canvas-handle-ring: #3b82f6;
+
+  /* ---- Elevation -------------------------------------------------------- */
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.4), 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.3);
+  --shadow-lg: 0 22px 50px rgba(0, 0, 0, 0.6);
+  --focus-ring: 0 0 0 3px rgba(96, 165, 250, 0.35);
+
+  --navbar-bg: rgba(17, 24, 39, 0.9);
+  --skeleton-shine: #283548;
+}
+
+/* Never dim or tint actual document scans or previews in dark mode */
+[data-theme="dark"] img {
+  filter: none;
+}

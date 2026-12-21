@@ -1,0 +1,661 @@
+/* ==========================================================================
+   Shared component primitives
+   Buttons · Cards · Badges · Status pills · Segmented control · Switch ·
+   Radio cards · Inputs · Alerts · Tooltip · Dialog · Progress · Skeleton ·
+   Empty state · Metric tile · Spinner
+   ========================================================================== */
+
+/* ---- Buttons ----------------------------------------------------------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  height: var(--control-height-md);
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  font: var(--text-button);
+  white-space: nowrap;
+  color: var(--color-text);
+  background: var(--color-surface);
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-out);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.btn:disabled,
+.btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background: var(--color-primary);
+  color: var(--color-text-inverse);
+  box-shadow: var(--shadow-xs);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--color-primary-hover);
+}
+
+.btn-primary:active:not(:disabled) {
+  background: var(--color-primary-active);
+}
+
+.btn-secondary {
+  background: var(--color-surface);
+  border-color: var(--color-border);
+  box-shadow: var(--shadow-xs);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+  border-color: var(--color-border-strong);
+}
+
+.btn-ghost {
+  background: transparent;
+  color: var(--color-text-2);
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: var(--color-surface-subtle);
+  color: var(--color-text);
+}
+
+.btn-danger {
+  background: var(--color-error);
+  color: var(--color-text-inverse);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: var(--color-error-text);
+}
+
+.btn-sm {
+  height: var(--control-height-sm);
+  padding: 0 var(--space-3);
+  font-size: 13px;
+}
+
+.btn-lg {
+  height: var(--control-height-lg);
+  padding: 0 var(--space-5);
+}
+
+.btn-icon {
+  width: var(--control-height-md);
+  padding: 0;
+}
+
+.btn-icon.btn-sm {
+  width: var(--control-height-sm);
+}
+
+.btn-full {
+  width: 100%;
+}
+
+/* Feedback states (used by DownloadButton, Run action, etc.) */
+.btn-state-success {
+  border-color: rgba(22, 163, 74, 0.45);
+  color: var(--color-success-text);
+  background: var(--color-success-50);
+}
+
+.btn-state-error {
+  border-color: rgba(220, 38, 38, 0.45);
+  color: var(--color-error-text);
+  background: var(--color-error-50);
+}
+
+/* ---- Card -------------------------------------------------------------- */
+.card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-6);
+  box-shadow: var(--shadow-xs);
+}
+
+.card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  margin-bottom: var(--space-5);
+}
+
+.card-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font: var(--text-h2);
+  letter-spacing: var(--tracking-heading);
+  color: var(--color-text);
+}
+
+.card-title svg {
+  color: var(--color-text-2);
+  flex-shrink: 0;
+}
+
+h3.card-title {
+  font: var(--text-h3);
+}
+
+.card-subtitle {
+  font: var(--text-small);
+  color: var(--color-text-2);
+  margin-top: var(--space-1);
+}
+
+/* ---- Badges ------------------------------------------------------------ */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 22px;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  font: var(--text-caption);
+  color: var(--color-text-2);
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  white-space: nowrap;
+}
+
+.badge-success,
+.badge-green {
+  color: var(--color-success-text);
+  background: var(--color-success-50);
+  border-color: rgba(22, 163, 74, 0.25);
+}
+
+.badge-warning,
+.badge-yellow {
+  color: var(--color-warning-text);
+  background: var(--color-warning-50);
+  border-color: rgba(245, 158, 11, 0.3);
+}
+
+.badge-error,
+.badge-red {
+  color: var(--color-error-text);
+  background: var(--color-error-50);
+  border-color: rgba(220, 38, 38, 0.25);
+}
+
+.badge-primary,
+.badge-blue {
+  color: var(--color-primary-text);
+  background: var(--color-primary-50);
+  border-color: rgba(37, 99, 235, 0.25);
+}
+
+/* ---- Status pill ------------------------------------------------------- */
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 28px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-pill);
+  font: var(--text-caption);
+  color: var(--color-text-2);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-warning);
+  flex-shrink: 0;
+}
+
+.status-pill.online .status-dot {
+  background: var(--color-success);
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.15);
+}
+
+.status-pill.offline {
+  color: var(--color-error-text);
+}
+
+.status-pill.offline .status-dot {
+  background: var(--color-error);
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.15);
+}
+
+/* ---- Segmented control ------------------------------------------------- */
+.segmented {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+
+.seg-btn {
+  height: 28px;
+  padding: 0 var(--space-3);
+  border-radius: 4px;
+  font: var(--text-caption);
+  font-size: 13px;
+  color: var(--color-text-2);
+  transition: background-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
+}
+
+.seg-btn:hover {
+  color: var(--color-text);
+}
+
+.seg-btn.active {
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--shadow-sm);
+}
+
+/* ---- Switch ------------------------------------------------------------ */
+.switch {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  width: 36px;
+  height: 20px;
+}
+
+.switch input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  margin: 0;
+  cursor: pointer;
+  z-index: 1;
+}
+
+.switch-track {
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--color-border-strong);
+  transition: background-color var(--duration-base) var(--ease-out);
+}
+
+.switch-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: var(--shadow-sm);
+  transition: transform var(--duration-base) var(--ease-out);
+}
+
+.switch input:checked + .switch-track {
+  background: var(--color-primary);
+}
+
+.switch input:checked + .switch-track::after {
+  transform: translateX(16px);
+}
+
+.switch input:focus-visible + .switch-track {
+  box-shadow: var(--focus-ring);
+}
+
+.switch input:disabled + .switch-track {
+  opacity: 0.5;
+}
+
+/* ---- Radio card (selectable options, e.g. enhancement presets) -------- */
+.radio-card,
+.preset-option {
+  position: relative;
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: var(--space-3) var(--space-4) var(--space-3) 40px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  color: var(--color-text);
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-out), background-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.radio-card::before,
+.preset-option::before {
+  content: "";
+  position: absolute;
+  left: var(--space-4);
+  top: 15px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.5px solid var(--color-border-strong);
+  background: var(--color-surface);
+  transition: border-color var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.radio-card:hover:not(:disabled),
+.preset-option:hover:not(:disabled) {
+  border-color: var(--color-border-strong);
+}
+
+.radio-card.active,
+.preset-option.active {
+  border-color: var(--color-primary);
+  background: var(--color-primary-50);
+  box-shadow: 0 0 0 1px var(--color-primary) inset;
+}
+
+.radio-card.active::before,
+.preset-option.active::before {
+  border-color: var(--color-primary);
+  box-shadow: inset 0 0 0 3px var(--color-surface), inset 0 0 0 8px var(--color-primary);
+}
+
+.radio-card:disabled,
+.preset-option:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.radio-card strong,
+.preset-option strong {
+  display: block;
+  font: var(--text-h3);
+}
+
+.radio-card span,
+.preset-option span {
+  display: block;
+  font: var(--text-small);
+  color: var(--color-text-2);
+  margin-top: 2px;
+}
+
+/* ---- Inputs ------------------------------------------------------------ */
+.input,
+.select {
+  width: 100%;
+  height: var(--control-height-md);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  transition: border-color var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.input:hover,
+.select:hover {
+  border-color: var(--color-border-strong);
+}
+
+.input:focus-visible,
+.select:focus-visible {
+  border-color: var(--color-primary);
+  box-shadow: var(--focus-ring);
+}
+
+.field-label {
+  display: block;
+  font: var(--text-caption);
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-caption);
+  color: var(--color-text-2);
+  margin-bottom: var(--space-2);
+}
+
+/* ---- Alerts / notifications ------------------------------------------- */
+.alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  font: var(--text-small);
+  box-shadow: var(--shadow-xs);
+  animation: dl-fade-in var(--duration-base) var(--ease-out);
+}
+
+.alert-left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.alert-error {
+  color: var(--color-error-text);
+  background: var(--color-error-50);
+  border-color: rgba(220, 38, 38, 0.25);
+}
+
+.alert-success {
+  color: var(--color-success-text);
+  background: var(--color-success-50);
+  border-color: rgba(22, 163, 74, 0.25);
+}
+
+.alert-warning {
+  color: var(--color-warning-text);
+  background: var(--color-warning-50);
+  border-color: rgba(245, 158, 11, 0.3);
+}
+
+.alert-info {
+  color: var(--color-primary-text);
+  background: var(--color-primary-50);
+  border-color: rgba(37, 99, 235, 0.25);
+}
+
+.alert .btn-ghost {
+  color: inherit;
+}
+
+/* ---- Tooltip (CSS-only, via data-tooltip) ------------------------------ */
+[data-tooltip] {
+  position: relative;
+}
+
+[data-tooltip]::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  transform: translate(-50%, 4px);
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-text);
+  color: var(--color-text-inverse);
+  font: var(--text-caption);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 50;
+  transition: opacity var(--duration-fast) var(--ease-out), transform var(--duration-fast) var(--ease-out);
+}
+
+[data-tooltip]:hover::after,
+[data-tooltip]:focus-visible::after {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* ---- Dialog ------------------------------------------------------------ */
+.dialog-backdrop,
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: var(--space-5);
+  background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(4px);
+  animation: dl-fade-in var(--duration-base) var(--ease-out);
+}
+
+.dialog,
+.modal-card {
+  width: min(1080px, 96vw);
+  max-height: 92vh;
+  overflow-y: auto;
+  padding: var(--space-6);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-lg);
+  animation: dl-rise var(--duration-base) var(--ease-out);
+}
+
+/* ---- Progress ---------------------------------------------------------- */
+.progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-subtle);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--color-primary);
+  transition: width var(--duration-base) var(--ease-out);
+}
+
+/* ---- Skeleton ---------------------------------------------------------- */
+.skeleton {
+  border-radius: var(--radius-sm);
+  background: linear-gradient(90deg, var(--color-surface-subtle) 0%, var(--skeleton-shine) 50%, var(--color-surface-subtle) 100%);
+  background-size: 200% 100%;
+  animation: dl-shimmer 1.2s linear infinite;
+}
+
+/* ---- Empty state ------------------------------------------------------- */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: var(--space-2);
+  padding: var(--space-8) var(--space-4);
+  color: var(--color-text-2);
+  font: var(--text-small);
+}
+
+.empty-state-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-subtle);
+  color: var(--color-text-2);
+  margin-bottom: var(--space-1);
+}
+
+.empty-state-title {
+  font: var(--text-h3);
+  color: var(--color-text);
+}
+
+/* ---- Metric tile ------------------------------------------------------- */
+.metric-tile,
+.meta-item {
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  min-width: 0;
+}
+
+.metric-label,
+.meta-label {
+  font: var(--text-caption);
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-caption);
+  color: var(--color-text-2);
+}
+
+.metric-value,
+.meta-value {
+  font: var(--text-h3);
+  margin-top: 2px;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+/* ---- Spinner & inline loading ----------------------------------------- */
+.loading-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font: var(--text-small);
+  color: var(--color-text-2);
+}
+
+.spin {
+  animation: dl-spin 0.8s linear infinite;
+}
+
+/* ---- Keyframes --------------------------------------------------------- */
+@keyframes dl-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes dl-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes dl-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes dl-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}

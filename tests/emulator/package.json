@@ -1,0 +1,12 @@
+{
+  "name": "doculens-emulator-tests",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Project-local Firebase Emulator integration test harness for DocuLens (pre-Phase 4). Never installed globally.",
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^4.0.0",
+    "firebase": "^11.10.0",
+    "firebase-tools": "^13.35.1"
+  }
+}

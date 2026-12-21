@@ -1,0 +1,70 @@
+name: DocuLens CI — Unit, Firebase Emulator & Production Build
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  verify:
+    name: Backend, Firebase Emulator & Frontend Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js from .nvmrc (24.12.0 per D-07)
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: "npm"
+          cache-dependency-path: |
+            frontend/package-lock.json
+            tests/emulator/package-lock.json
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Java 21 (for Firestore & Storage Emulators)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Install Python backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -r backend/requirements.txt
+
+      - name: Run Backend Unit Tests
+        run: |
+          python -W error::ResourceWarning -m unittest backend/tests/test_api_error_handlers.py -v
+          python -W error::ResourceWarning -m unittest backend/tests/test_phase2_firebase_auth.py -v
+          python -W error::ResourceWarning -m unittest backend/tests/test_phase3_cloud_architecture.py -v
+
+      - name: Run OpenAuth Service Tests
+        working-directory: auth
+        run: node --test test/sessionStore.test.mjs
+
+      - name: Install project-local Firebase Emulator test harness
+        working-directory: tests/emulator
+        run: npm ci
+
+      - name: Run Firebase Emulator Suite (Rules + Auth + Firestore Tx + Storage + Worker Subprocess)
+        run: |
+          ./tests/emulator/node_modules/.bin/firebase emulators:exec \
+            --project demo-doculens \
+            --only auth,firestore,storage \
+            "bash -c 'set -euo pipefail; node tests/emulator/test_rules_and_getblob.mjs && FIREBASE_PROJECT_ID=demo-doculens GOOGLE_CLOUD_PROJECT=demo-doculens FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 STORAGE_EMULATOR_HOST=http://127.0.0.1:9199 python -W error::ResourceWarning -m unittest backend/tests/test_phase3_emulator_integration.py -v'"
+
+      - name: Build Production React Frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build

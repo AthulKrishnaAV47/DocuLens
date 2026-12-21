@@ -1,0 +1,22 @@
+[
+  {
+    "origin": [
+      "https://REPLACE_WITH_YOUR_FIREBASE_PROJECT_ID.web.app",
+      "https://REPLACE_WITH_YOUR_FIREBASE_PROJECT_ID.firebaseapp.com",
+      "http://127.0.0.1:5000",
+      "http://127.0.0.1:5050",
+      "http://127.0.0.1:5173",
+      "http://localhost:5173"
+    ],
+    "method": ["GET", "HEAD"],
+    "responseHeader": [
+      "Content-Type",
+      "Content-Length",
+      "Content-Range",
+      "ETag",
+      "Authorization",
+      "X-Goog-Meta-*"
+    ],
+    "maxAgeSeconds": 3600
+  }
+]

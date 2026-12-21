@@ -1,0 +1,71 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function validOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function validPhotoUrl(data) {
+      return !('photo_url' in data) || (
+        data.photo_url is string
+        && data.photo_url.size() <= 512
+        && (data.photo_url == '' || data.photo_url.matches('^https://.*'))
+      );
+    }
+
+    function validPreferences(data) {
+      return !('preferences' in data) || (
+        data.preferences is map
+        && data.preferences.keys().hasOnly([
+          'preset',
+          'cropEnabled',
+          'defaultCompareView',
+          'reducedMotion'
+        ])
+        && (!('preset' in data.preferences)
+          || data.preferences.preset in ['color_scan', 'bw_crisp', 'original'])
+        && (!('cropEnabled' in data.preferences)
+          || data.preferences.cropEnabled is bool)
+        && (!('defaultCompareView' in data.preferences)
+          || data.preferences.defaultCompareView in ['enhanced', 'slider', 'side-by-side'])
+        && (!('reducedMotion' in data.preferences)
+          || data.preferences.reducedMotion is bool)
+      );
+    }
+
+    // User profile: server-managed fields (uid, email, role, account_status,
+    // is_admin, created_at, last_login_at, quota_tier) cannot be created or
+    // modified by clients. Only safe display/preference fields are updatable.
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create, delete: if false;
+      allow update: if isOwner(uid)
+        && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['display_name', 'photo_url', 'preferences'])
+        && validOptionalString(request.resource.data, 'display_name', 120)
+        && validPhotoUrl(request.resource.data)
+        && validPreferences(request.resource.data);
+    }
+
+    // Processing jobs: readable by owning user; mutated exclusively by Flask Admin SDK
+    match /users/{uid}/jobs/{jobId} {
+      allow read: if isOwner(uid);
+      allow write: if false;
+    }
+
+    // Transactional outbox for Cloud Tasks dispatch: strictly server-only
+    match /dispatch_outbox/{outboxId} {
+      allow read, write: if false;
+    }
+
+    // Default deny all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

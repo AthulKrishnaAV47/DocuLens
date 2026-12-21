@@ -8,3 +8,31 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Frontend (Vite + React)
+frontend/node_modules/
+frontend/dist/
+
+# Backend temporary job storage
+backend/storage/
+
+# Environment secrets
+.env
+.env.local
+auth/.env
+backend/.env
+frontend/.env.local
+frontend/.env.production
+*.db
+auth/node_modules/
+auth/storage/
+
+# Firebase & GCP local artifacts / service-account keys (NEVER commit)
+.firebase/
+.firebaserc
+firebase-debug.log*
+firestore-debug.log*
+ui-debug.log*
+*firebase-adminsdk*.json
+service-account*.json
+tests/emulator/node_modules/

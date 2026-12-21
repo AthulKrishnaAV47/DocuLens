@@ -1,0 +1,13 @@
+{
+  "name": "doculens-openauth-service",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Separate Node.js OpenAuth service for DocuLens Google OAuth 2.0 + OIDC + PKCE and server-managed session management.",
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

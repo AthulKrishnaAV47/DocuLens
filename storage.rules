@@ -1,0 +1,41 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function isValidStageFile(fileName) {
+      return fileName in [
+        'grayscale_blurred.png',
+        'edge_map.png',
+        'detected_contour.png',
+        'warped.png',
+        'illumination_normalized.png',
+        'shadow_removed.png',
+        'final.png'
+      ];
+    }
+
+    // 1. Immutable original uploaded image (owner read-only; uploaded once via Flask Admin SDK if_generation_match=0)
+    match /users/{uid}/jobs/{jobId}/original.png {
+      allow read: if isOwner(uid);
+      allow write, delete: if false;
+    }
+
+    // 2. Attempt-isolated derived stage outputs (owner read-only via getBlob())
+    match /users/{uid}/jobs/{jobId}/{versionDir}/{attemptDir}/{fileName} {
+      allow read: if isOwner(uid)
+        && versionDir.matches('^v[1-9][0-9]*$')
+        && attemptDir.matches('^a_[a-f0-9]{12}$')
+        && isValidStageFile(fileName);
+      allow write, delete: if false;
+    }
+
+    // 3. Default deny all other paths (blocks arbitrary reads, uploads, overwrites, and deletes)
+    match /{allPaths=**} {
+      allow read, write, delete: if false;
+    }
+  }
+}

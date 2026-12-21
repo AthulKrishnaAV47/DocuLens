@@ -1,0 +1,17 @@
+# Exclude local dev artifacts, secrets, SQLite, and 23 preserved orphaned folders from Docker builds
+.git
+.gitignore
+.env
+**/.env
+**/.env.local
+**/.env.production
+auth/storage/
+backend/storage/
+frontend/node_modules/
+auth/node_modules/
+tests/
+*.db
+*.log
+__pycache__/
+**/__pycache__/
+.pytest_cache/

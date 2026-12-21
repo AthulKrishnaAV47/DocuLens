@@ -1,0 +1,7 @@
+flask>=3.0.0
+pillow>=10.0.0
+opencv-python
+numpy
+scipy
+scikit-image
+firebase-admin>=6.5.0
