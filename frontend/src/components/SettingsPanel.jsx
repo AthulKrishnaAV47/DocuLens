@@ -302,16 +302,6 @@ export default function SettingsPanel({
                   >
                     Original
                   </button>
-                  <button
-                    type="button"
-                    className={`seg-btn ${defaultCompareView === "slider" ? "active" : ""}`}
-                    onClick={() => {
-                      onCompareViewChange("slider");
-                      flashNotice("Default result view set to Slider (when aligned).");
-                    }}
-                  >
-                    Slider
-                  </button>
                 </div>
               </div>
             )}

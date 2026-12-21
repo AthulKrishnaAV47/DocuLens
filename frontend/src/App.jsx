@@ -88,7 +88,7 @@ function loadPreferences() {
         typeof parsed.cropEnabled === "boolean"
           ? parsed.cropEnabled
           : DEFAULT_PREFS.cropEnabled,
-      defaultCompareView: ["original", "enhanced", "slider", "side-by-side"].includes(
+      defaultCompareView: ["original", "enhanced", "side-by-side"].includes(
         parsed.defaultCompareView
       )
         ? parsed.defaultCompareView
@@ -158,6 +158,9 @@ export default function App() {
   const [defaultCompareView, setDefaultCompareView] = useState(
     initialPrefs.defaultCompareView
   );
+  const [resultViewMode, setResultViewMode] = useState(
+    initialPrefs.defaultCompareView
+  );
   const [reducedMotion, setReducedMotion] = useState(initialPrefs.reducedMotion);
 
   const [uploading, setUploading] = useState(false);
@@ -209,6 +212,10 @@ export default function App() {
       // Ignore storage errors
     }
   }, [preset, cropEnabled, defaultCompareView, reducedMotion]);
+
+  useEffect(() => {
+    setResultViewMode(defaultCompareView);
+  }, [defaultCompareView]);
 
   useEffect(() => {
     document.documentElement.dataset.reducedMotion = reducedMotion ? "true" : "false";
@@ -991,6 +998,8 @@ export default function App() {
                           job={activeJob}
                           originalUrl={originalUrl}
                           defaultCompareView={defaultCompareView}
+                          viewMode={resultViewMode}
+                          onViewModeChange={setResultViewMode}
                           isProcessing={isProcessing}
                           onPresetQuickSwitch={handlePresetQuickSwitch}
                           onOpenAdvancedEdit={handleOpenAdvancedEdit}

@@ -1,12 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
-  Columns2,
   Info,
   Maximize2,
   RefreshCw,
   RotateCcw,
-  SlidersHorizontal,
   X,
   ZoomIn,
   ZoomOut,
@@ -268,10 +266,9 @@ export function FullViewInspector({
 }
 
 /**
- * Aspect-ratio-safe Before/After Image Comparison component.
- * Defaults to independent Side-by-Side viewing with zero internal scrollbars at 100% zoom,
- * natural aspect-ratio preservation (`object-fit: contain`), and coordinate-alignment
- * guarding for the Before/After Slider.
+ * Aspect-ratio-safe Side-by-Side Before/After Image Comparison component.
+ * Provides independent Side-by-Side viewing with natural aspect-ratio preservation
+ * (`object-fit: contain`), zoom controls, and Full-Screen inspection.
  */
 export default function ImageComparison({
   beforeUrl,
@@ -280,15 +277,8 @@ export default function ImageComparison({
   afterLabel = "Enhanced",
   beforeDimensions = null,
   afterDimensions = null,
-  defaultView = "side-by-side",
-  hideModeToggle = false,
-  sliderDisabled = false,
-  sliderDisabledReason = "",
+  alignmentNote = "",
 }) {
-  const initialMode =
-    defaultView === "slider" && !sliderDisabled ? "slider" : "side-by-side";
-  const [viewMode, setViewMode] = useState(initialMode);
-  const [sliderPos, setSliderPos] = useState(50);
   const [zoom, setZoom] = useState(1);
   const [beforeError, setBeforeError] = useState(false);
   const [afterError, setAfterError] = useState(false);
@@ -298,12 +288,6 @@ export default function ImageComparison({
   const [fullViewTarget, setFullViewTarget] = useState(null); // null | "original" | "enhanced"
   const beforeImgRef = useRef(null);
   const afterImgRef = useRef(null);
-
-  useEffect(() => {
-    setViewMode(
-      defaultView === "slider" && !sliderDisabled ? "slider" : "side-by-side"
-    );
-  }, [defaultView, sliderDisabled]);
 
   useEffect(() => {
     setBeforeError(false);
@@ -322,14 +306,11 @@ export default function ImageComparison({
     setAfterLoaded(aComplete);
   }, [beforeUrl, afterUrl, reloadSeed]);
 
-  const effectiveMode = sliderDisabled && viewMode === "slider" ? "side-by-side" : viewMode;
-
   const zoomIn = () =>
     setZoom((z) => Math.min(3, Math.round((z + 0.25) * 100) / 100));
   const zoomOut = () =>
     setZoom((z) => Math.max(0.5, Math.round((z - 0.25) * 100) / 100));
   const resetZoom = () => setZoom(1);
-  const resetSlider = () => setSliderPos(50);
 
   const aspectDiffers = (() => {
     if (!beforeDimensions || !afterDimensions) return false;
@@ -340,6 +321,7 @@ export default function ImageComparison({
 
   const appendSeed = (url) => {
     if (!url || !reloadSeed) return url;
+    if (url.startsWith("blob:") || url.startsWith("data:")) return url;
     const sep = url.includes("?") ? "&" : "?";
     return `${url}${sep}r=${reloadSeed}`;
   };
@@ -350,60 +332,11 @@ export default function ImageComparison({
   return (
     <div className="compare-root">
       <div className="compare-controls">
-        {!hideModeToggle ? (
-          <div className="segmented" role="group" aria-label="Comparison view mode">
-            <button
-              type="button"
-              className={`seg-btn ${effectiveMode === "side-by-side" ? "active" : ""}`}
-              onClick={() => setViewMode("side-by-side")}
-            >
-              <Columns2
-                size={13}
-                style={{ display: "inline", marginRight: 5, verticalAlign: "-2px" }}
-              />
-              Side by Side
-            </button>
-            <button
-              type="button"
-              className={`seg-btn ${effectiveMode === "slider" ? "active" : ""}`}
-              disabled={sliderDisabled}
-              aria-disabled={sliderDisabled}
-              title={
-                sliderDisabled
-                  ? sliderDisabledReason ||
-                    "Slider disabled because image boundaries do not share the same coordinate system"
-                  : "Overlay before/after slider"
-              }
-              onClick={() => !sliderDisabled && setViewMode("slider")}
-            >
-              <SlidersHorizontal
-                size={13}
-                style={{ display: "inline", marginRight: 5, verticalAlign: "-2px" }}
-              />
-              Before / After Slider
-            </button>
-          </div>
-        ) : (
-          <span className="card-subtitle" style={{ marginTop: 0 }}>
-            {effectiveMode === "slider"
-              ? "Drag divider to compare aligned Original vs. Enhanced"
-              : "Independent Side-by-Side Inspection"}
-          </span>
-        )}
+        <span className="card-subtitle" style={{ marginTop: 0 }}>
+          Independent Side-by-Side Inspection
+        </span>
 
         <div className="compare-controls-right">
-          {effectiveMode === "slider" && sliderPos !== 50 && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={resetSlider}
-              title="Reset slider to 50%"
-            >
-              <RotateCcw size={13} />
-              <span>Reset Split (50%)</span>
-            </button>
-          )}
-
           <div className="zoom-controls" aria-label="Comparison zoom controls">
             <button
               type="button"
@@ -452,15 +385,14 @@ export default function ImageComparison({
         </div>
       </div>
 
-      {sliderDisabled && sliderDisabledReason && (
+      {alignmentNote && (
         <div className="compare-alignment-notice" role="note">
           <Info size={14} aria-hidden="true" />
-          <span>{sliderDisabledReason}</span>
+          <span>{alignmentNote}</span>
         </div>
       )}
 
-      {effectiveMode === "side-by-side" ? (
-        <div className="compare-side-grid">
+      <div className="compare-side-grid">
           <div className="compare-pane">
             <div className="compare-pane-head">
               <span>{beforeLabel}</span>
@@ -566,88 +498,9 @@ export default function ImageComparison({
               )}
             </div>
           </div>
-        </div>
-      ) : (
-        <div className="slider-viewport-outer">
-          {beforeError || afterError ? (
-            <div className="compare-error-box">
-              <AlertCircle size={20} />
-              <span>Failed to load comparison image.</span>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => setReloadSeed((s) => s + 1)}
-              >
-                <RefreshCw size={13} />
-                <span>Reload Images</span>
-              </button>
-            </div>
-          ) : (
-            <div className="slider-viewport">
-              {(!beforeLoaded || !afterLoaded) && (
-                <div
-                  className="skeleton"
-                  aria-label="Loading comparison images"
-                  style={{ position: "absolute", inset: 16, zIndex: 1 }}
-                />
-              )}
+      </div>
 
-              <div className="slider-layer" aria-hidden="true">
-                <img
-                  src={resolvedAfter}
-                  alt={afterLabel}
-                  decoding="async"
-                  draggable={false}
-                  style={{ transform: zoom !== 1 ? `scale(${zoom})` : undefined }}
-                  onLoad={() => setAfterLoaded(true)}
-                  onError={() => setAfterError(true)}
-                />
-              </div>
-
-              <div
-                className="slider-layer"
-                style={{
-                  clipPath: `inset(0 ${100 - sliderPos}% 0 0)`,
-                  zIndex: 2,
-                }}
-                aria-hidden="true"
-              >
-                <img
-                  src={resolvedBefore}
-                  alt={beforeLabel}
-                  decoding="async"
-                  draggable={false}
-                  style={{ transform: zoom !== 1 ? `scale(${zoom})` : undefined }}
-                  onLoad={() => setBeforeLoaded(true)}
-                  onError={() => setBeforeError(true)}
-                />
-              </div>
-
-              <div className="slider-divider" style={{ left: `${sliderPos}%` }}>
-                <div className="slider-knob" aria-hidden="true">
-                  &harr;
-                </div>
-              </div>
-
-              <span className="slider-tag left">{beforeLabel}</span>
-              <span className="slider-tag right">{afterLabel}</span>
-
-              <input
-                type="range"
-                min="0"
-                max="100"
-                value={sliderPos}
-                onChange={(e) => setSliderPos(Number(e.target.value))}
-                className="slider-input"
-                aria-label="Slide to compare original and enhanced image"
-                aria-valuetext={`${sliderPos}% original, ${100 - sliderPos}% enhanced`}
-              />
-            </div>
-          )}
-        </div>
-      )}
-
-      {aspectDiffers && !sliderDisabled && (
+      {aspectDiffers && (
         <p className="compare-aspect-note">
           Original ({beforeDimensions.width}&times;{beforeDimensions.height}) and output (
           {afterDimensions.width}&times;{afterDimensions.height}) have different aspect ratios

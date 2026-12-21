@@ -5,7 +5,6 @@ import {
   Eye,
   Image as ImageIcon,
   Maximize2,
-  Plus,
   RotateCw,
   SlidersHorizontal,
   ZoomIn,
@@ -21,49 +20,48 @@ const PRESETS = [
   { id: "original", label: "Original" },
 ];
 
-function dimensionsAligned(origDims, finalDims) {
-  if (!origDims || !finalDims) return false;
-  const dw = Math.abs(origDims.width - finalDims.width) / Math.max(1, origDims.width);
-  const dh = Math.abs(origDims.height - finalDims.height) / Math.max(1, origDims.height);
-  return dw <= 0.02 && dh <= 0.02;
-}
-
 /**
  * Dedicated Full-Width Final Result & Comparison Workspace.
- * Provides Original, Enhanced, Side by Side (default), and coordinate-guarded
- * Before/After Slider views, plus Full-Screen inspection, preset switching,
- * Manual Crop / Advanced Edit, and PNG / JPG / PDF downloads.
+ * Provides Original, Enhanced, and Side by Side views, plus Full-Screen inspection,
+ * preset switching, Manual Crop / Advanced Edit, and PNG / JPG / PDF downloads.
  */
 function FinalResult({
   job,
   originalUrl,
   defaultCompareView = "side-by-side",
+  viewMode: controlledViewMode,
+  onViewModeChange,
   isProcessing = false,
   onPresetQuickSwitch,
   onOpenAdvancedEdit,
-  onProcessAnother,
 }) {
   const dims = job?.final_dimensions || null;
   const origDims =
     job?.width && job?.height ? { width: job.width, height: job.height } : null;
 
-  // Before/After Slider is ONLY valid when Original and Enhanced share the same coordinate system
-  const sliderAligned = Boolean(job && !job.cropped && dimensionsAligned(origDims, dims));
-  const sliderDisabledReason = sliderAligned
-    ? ""
-    : "Before/After Slider is disabled because perspective cropping changed the document's coordinate geometry. Use Side by Side to compare accurately without pixel misalignment.";
-
   const resolveInitialMode = (pref) => {
     if (pref === "original" || pref === "enhanced" || pref === "side-by-side") {
       return pref;
     }
-    if (pref === "slider") {
-      return sliderAligned ? "slider" : "side-by-side";
-    }
     return "side-by-side";
   };
 
-  const [viewMode, setViewMode] = useState(() => resolveInitialMode(defaultCompareView));
+  const [internalViewMode, setInternalViewMode] = useState(() =>
+    resolveInitialMode(defaultCompareView)
+  );
+  const viewMode =
+    controlledViewMode !== undefined
+      ? resolveInitialMode(controlledViewMode)
+      : internalViewMode;
+  const setViewMode = (next) => {
+    const resolved =
+      typeof next === "function" ? resolveInitialMode(next(viewMode)) : resolveInitialMode(next);
+    if (onViewModeChange) {
+      onViewModeChange(resolved);
+    } else {
+      setInternalViewMode(resolved);
+    }
+  };
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
   const [imgLoaded, setImgLoaded] = useState(false);
@@ -125,18 +123,18 @@ function FinalResult({
     }
   }, [job?.job_id, job?.run_version, viewMode]);
 
-  // If the current job becomes cropped (e.g. after Manual Crop) while on Slider, fall back cleanly to Side by Side
-  useEffect(() => {
-    if (!sliderAligned && viewMode === "slider") {
-      setViewMode("side-by-side");
-    }
-  }, [sliderAligned, viewMode]);
-
   // Strictly render ONLY after backend confirms processing completed
   if (!job || job.status !== "completed") return null;
 
   const activePresetLabel =
     PRESETS.find((p) => p.id === job.preset)?.label || job.preset;
+  const isOriginalPreset = job.preset === "original";
+  const outputLabel = isOriginalPreset
+    ? "Original (no color/tone filter)"
+    : `Enhanced (${activePresetLabel})`;
+  const originalPresetNote = isOriginalPreset
+    ? "The Original preset applies no color/tone filter. Select Color Scan or Crisp B&W to compare an enhanced result."
+    : "";
 
   const zoomIn = () =>
     setZoom((z) => Math.min(3, Math.round((z + 0.25) * 100) / 100));
@@ -208,37 +206,6 @@ function FinalResult({
             </div>
           )}
 
-          {originalUrl && finalUrl && (
-            <button
-              type="button"
-              className={`btn btn-sm ${
-                viewMode === "side-by-side" || viewMode === "slider"
-                  ? "btn-primary"
-                  : "btn-secondary"
-              }`}
-              aria-pressed={viewMode === "side-by-side" || viewMode === "slider"}
-              onClick={() =>
-                setViewMode((prev) =>
-                  prev === "side-by-side" || prev === "slider"
-                    ? "enhanced"
-                    : "side-by-side"
-                )
-              }
-            >
-              {viewMode === "side-by-side" || viewMode === "slider" ? (
-                <>
-                  <Eye size={14} aria-hidden="true" />
-                  <span>Back to Enhanced</span>
-                </>
-              ) : (
-                <>
-                  <Columns2 size={14} aria-hidden="true" />
-                  <span>Compare</span>
-                </>
-              )}
-            </button>
-          )}
-
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -246,15 +213,6 @@ function FinalResult({
           >
             <SlidersHorizontal size={14} />
             <span>Manual Crop &amp; Edit</span>
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={onProcessAnother}
-          >
-            <Plus size={14} />
-            <span>New Scan</span>
           </button>
         </div>
       </div>
@@ -296,24 +254,6 @@ function FinalResult({
                 style={{ display: "inline", marginRight: 5, verticalAlign: "-2px" }}
               />
               Compare (Side by Side)
-            </button>
-            <button
-              type="button"
-              className={`seg-btn ${viewMode === "slider" ? "active" : ""}`}
-              disabled={!sliderAligned}
-              aria-disabled={!sliderAligned}
-              title={
-                sliderAligned
-                  ? "Before/After overlay slider"
-                  : sliderDisabledReason
-              }
-              onClick={() => sliderAligned && setViewMode("slider")}
-            >
-              <SlidersHorizontal
-                size={13}
-                style={{ display: "inline", marginRight: 5, verticalAlign: "-2px" }}
-              />
-              Before / After Slider
             </button>
           </div>
 
@@ -429,17 +369,14 @@ function FinalResult({
         ) : (
           <div className="result-compare-body">
             <ImageComparison
-              key={`${viewMode}_${sliderAligned}`}
+              key={viewMode}
               beforeUrl={originalUrl}
               afterUrl={finalUrl}
               beforeLabel="Original"
-              afterLabel={`Enhanced (${activePresetLabel})`}
+              afterLabel={outputLabel}
               beforeDimensions={origDims}
               afterDimensions={dims}
-              defaultView={viewMode}
-              hideModeToggle
-              sliderDisabled={!sliderAligned}
-              sliderDisabledReason={sliderDisabledReason}
+              alignmentNote={originalPresetNote}
             />
           </div>
         )}
@@ -502,7 +439,7 @@ function FinalResult({
         originalUrl={originalUrl}
         enhancedUrl={finalUrl}
         originalLabel="Original"
-        enhancedLabel={`Enhanced (${activePresetLabel})`}
+        enhancedLabel={outputLabel}
         onClose={() => setFullViewOpen(false)}
       />
     </div>
