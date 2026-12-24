@@ -76,7 +76,13 @@ function FinalResult({
     "final",
     job ? `${job.run_version}` : ""
   );
+  const { url: resolvedWarpedUrl } = useAuthenticatedImage(
+    job,
+    job?.cropped ? "warped" : null,
+    job ? `${job.run_version}` : ""
+  );
   const finalUrl = resolvedFinalUrl || "";
+  const compareBeforeUrl = (job?.cropped && resolvedWarpedUrl) ? resolvedWarpedUrl : originalUrl;
 
   // Observe available viewport dimensions so 90°/270° rotations recalculate exact fit scale
   useEffect(() => {
@@ -253,7 +259,7 @@ function FinalResult({
                 size={13}
                 style={{ display: "inline", marginRight: 5, verticalAlign: "-2px" }}
               />
-              Compare (Side by Side)
+              Compare (Slider)
             </button>
           </div>
 
@@ -370,11 +376,11 @@ function FinalResult({
           <div className="result-compare-body">
             <ImageComparison
               key={viewMode}
-              beforeUrl={originalUrl}
+              beforeUrl={compareBeforeUrl}
               afterUrl={finalUrl}
-              beforeLabel="Original"
-              afterLabel={outputLabel}
-              beforeDimensions={origDims}
+              beforeLabel="Before"
+              afterLabel="After"
+              beforeDimensions={job?.cropped && dims ? dims : origDims}
               afterDimensions={dims}
               alignmentNote={originalPresetNote}
             />

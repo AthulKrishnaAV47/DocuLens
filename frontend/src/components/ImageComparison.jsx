@@ -280,6 +280,8 @@ export default function ImageComparison({
   alignmentNote = "",
 }) {
   const [zoom, setZoom] = useState(1);
+  const [sliderPct, setSliderPct] = useState(50);
+  const [dragging, setDragging] = useState(false);
   const [beforeError, setBeforeError] = useState(false);
   const [afterError, setAfterError] = useState(false);
   const [beforeLoaded, setBeforeLoaded] = useState(false);
@@ -288,6 +290,7 @@ export default function ImageComparison({
   const [fullViewTarget, setFullViewTarget] = useState(null); // null | "original" | "enhanced"
   const beforeImgRef = useRef(null);
   const afterImgRef = useRef(null);
+  const sliderBoxRef = useRef(null);
 
   useEffect(() => {
     setBeforeError(false);
@@ -329,11 +332,39 @@ export default function ImageComparison({
   const resolvedBefore = appendSeed(beforeUrl);
   const resolvedAfter = appendSeed(afterUrl);
 
+  const updateSliderFromClientX = (clientX) => {
+    const box = sliderBoxRef.current;
+    if (!box) return;
+    const rect = box.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const pct = ((clientX - rect.left) / rect.width) * 100;
+    setSliderPct(Math.max(0, Math.min(100, Math.round(pct * 10) / 10)));
+  };
+
+  useEffect(() => {
+    if (!dragging) return undefined;
+    const onMove = (e) => {
+      const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+      updateSliderFromClientX(clientX);
+    };
+    const onUp = () => setDragging(false);
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("touchmove", onMove, { passive: true });
+    window.addEventListener("mouseup", onUp);
+    window.addEventListener("touchend", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("touchmove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("touchend", onUp);
+    };
+  }, [dragging]);
+
   return (
     <div className="compare-root">
       <div className="compare-controls">
         <span className="card-subtitle" style={{ marginTop: 0 }}>
-          Independent Side-by-Side Inspection
+          Drag slider to compare {beforeLabel} &amp; {afterLabel} ({Math.round(sliderPct)}%)
         </span>
 
         <div className="compare-controls-right">
@@ -392,113 +423,201 @@ export default function ImageComparison({
         </div>
       )}
 
-      <div className="compare-side-grid">
-          <div className="compare-pane">
-            <div className="compare-pane-head">
-              <span>{beforeLabel}</span>
-              <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                {beforeDimensions && (
-                  <span className="text-mono">
-                    {beforeDimensions.width}&times;{beforeDimensions.height} px
-                  </span>
-                )}
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-icon btn-sm"
-                  onClick={() => setFullViewTarget("original")}
-                  aria-label="Open original image full screen"
-                  title="Full screen"
-                >
-                  <Maximize2 size={13} />
-                </button>
-              </div>
-            </div>
-            <div className={`compare-scroll ${zoom > 1 ? "zoomed" : ""}`}>
-              {beforeError ? (
-                <div className="compare-error-box">
-                  <AlertCircle size={20} />
-                  <span>Could not load original image.</span>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => setReloadSeed((s) => s + 1)}
-                  >
-                    <RefreshCw size={13} />
-                    <span>Reload</span>
-                  </button>
-                </div>
-              ) : resolvedBefore ? (
+      {beforeError || afterError ? (
+        <div className="compare-error-box">
+          <AlertCircle size={20} />
+          <span>Could not load comparison images.</span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => setReloadSeed((s) => s + 1)}
+          >
+            <RefreshCw size={13} />
+            <span>Reload</span>
+          </button>
+        </div>
+      ) : (
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            width: "100%",
+          }}
+        >
+          <div
+            ref={sliderBoxRef}
+            onMouseDown={(e) => {
+              setDragging(true);
+              updateSliderFromClientX(e.clientX);
+            }}
+            onTouchStart={(e) => {
+              setDragging(true);
+              if (e.touches?.[0]) updateSliderFromClientX(e.touches[0].clientX);
+            }}
+            style={{
+              position: "relative",
+              display: "inline-block",
+              maxWidth: "100%",
+              overflow: "hidden",
+              borderRadius: 12,
+              border: "1px solid var(--border-subtle, #e2e8f0)",
+              background: "var(--bg-subtle, #f8fafc)",
+              cursor: dragging ? "grabbing" : "ew-resize",
+              userSelect: "none",
+              lineHeight: 0,
+            }}
+            aria-label="Before and after comparison slider"
+          >
+            {/* Base layer: Enhanced (After) — defines exact box width & height */}
+            {resolvedAfter ? (
+              <img
+                ref={afterImgRef}
+                src={resolvedAfter}
+                alt={afterLabel}
+                decoding="async"
+                draggable={false}
+                style={{
+                  maxWidth: "100%",
+                  maxHeight: 580,
+                  width: "auto",
+                  height: "auto",
+                  display: "block",
+                  transform: zoom !== 1 ? `scale(${zoom})` : undefined,
+                  opacity: afterLoaded ? 1 : 0,
+                }}
+                onLoad={() => setAfterLoaded(true)}
+                onError={() => setAfterError(true)}
+              />
+            ) : (
+              <div className="skeleton" style={{ width: 320, height: 360 }} />
+            )}
+
+            {/* Top clipped layer: Original (Before) — stretched/fitted to exact same image box */}
+            {resolvedBefore && (
+              <div
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  clipPath: `inset(0 ${100 - sliderPct}% 0 0)`,
+                  pointerEvents: "none",
+                }}
+              >
                 <img
                   ref={beforeImgRef}
                   src={resolvedBefore}
                   alt={beforeLabel}
                   decoding="async"
+                  draggable={false}
                   style={{
+                    width: "100%",
+                    height: "100%",
+                    objectFit: "contain",
+                    display: "block",
                     transform: zoom !== 1 ? `scale(${zoom})` : undefined,
                     opacity: beforeLoaded ? 1 : 0,
                   }}
                   onLoad={() => setBeforeLoaded(true)}
                   onError={() => setBeforeError(true)}
                 />
-              ) : (
-                <div className="skeleton" style={{ width: "100%", height: 280 }} aria-label="Loading original image" />
-              )}
+              </div>
+            )}
+
+            {/* Corner Labels matching Before / After reference */}
+            <span
+              style={{
+                position: "absolute",
+                top: 12,
+                left: 12,
+                padding: "4px 12px",
+                borderRadius: 999,
+                fontSize: 12,
+                fontWeight: 600,
+                lineHeight: 1.3,
+                pointerEvents: "none",
+                background: "rgba(24, 24, 27, 0.72)",
+                color: "#ffffff",
+                backdropFilter: "blur(6px)",
+              }}
+            >
+              {beforeLabel}
+            </span>
+            <span
+              style={{
+                position: "absolute",
+                top: 12,
+                right: 12,
+                padding: "4px 12px",
+                borderRadius: 999,
+                fontSize: 12,
+                fontWeight: 600,
+                lineHeight: 1.3,
+                pointerEvents: "none",
+                background: "rgba(24, 24, 27, 0.72)",
+                color: "#ffffff",
+                backdropFilter: "blur(6px)",
+              }}
+            >
+              {afterLabel}
+            </span>
+
+            {/* White Vertical Divider Line + Circular Handle */}
+            <div
+              style={{
+                position: "absolute",
+                top: 0,
+                bottom: 0,
+                left: `${sliderPct}%`,
+                width: 2.5,
+                background: "#ffffff",
+                boxShadow: "0 0 10px rgba(0, 0, 0, 0.45)",
+                pointerEvents: "none",
+                transform: "translateX(-1.25px)",
+              }}
+            >
+              <div
+                style={{
+                  position: "absolute",
+                  top: "50%",
+                  left: "50%",
+                  transform: "translate(-50%, -50%)",
+                  width: 34,
+                  height: 34,
+                  borderRadius: "50%",
+                  background: "#ffffff",
+                  color: "#18181b",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  fontWeight: 700,
+                  fontSize: 12,
+                  letterSpacing: 1,
+                  boxShadow: "0 2px 10px rgba(0, 0, 0, 0.35)",
+                }}
+              >
+                ◀▶
+              </div>
             </div>
           </div>
 
-          <div className="compare-pane">
-            <div className="compare-pane-head">
-              <span>{afterLabel}</span>
-              <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                {afterDimensions && (
-                  <span className="text-mono">
-                    {afterDimensions.width}&times;{afterDimensions.height} px
-                  </span>
-                )}
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-icon btn-sm"
-                  onClick={() => setFullViewTarget("enhanced")}
-                  aria-label="Open enhanced image full screen"
-                  title="Full screen"
-                >
-                  <Maximize2 size={13} />
-                </button>
-              </div>
-            </div>
-            <div className={`compare-scroll ${zoom > 1 ? "zoomed" : ""}`}>
-              {afterError ? (
-                <div className="compare-error-box">
-                  <AlertCircle size={20} />
-                  <span>Could not load enhanced image.</span>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => setReloadSeed((s) => s + 1)}
-                  >
-                    <RefreshCw size={13} />
-                    <span>Reload</span>
-                  </button>
-                </div>
-              ) : resolvedAfter ? (
-                <img
-                  ref={afterImgRef}
-                  src={resolvedAfter}
-                  alt={afterLabel}
-                  decoding="async"
-                  style={{
-                    transform: zoom !== 1 ? `scale(${zoom})` : undefined,
-                    opacity: afterLoaded ? 1 : 0,
-                  }}
-                  onLoad={() => setAfterLoaded(true)}
-                  onError={() => setAfterError(true)}
-                />
-              ) : (
-                <div className="skeleton" style={{ width: "100%", height: 280 }} aria-label="Loading enhanced image" />
-              )}
-            </div>
-          </div>
-      </div>
+          {/* Accessible Range Control matched to image width */}
+          <input
+            type="range"
+            min={0}
+            max={100}
+            step={0.5}
+            value={sliderPct}
+            onChange={(e) => setSliderPct(Number(e.target.value))}
+            aria-label="Comparison slider position"
+            style={{
+              width: sliderBoxRef.current?.offsetWidth ? `${sliderBoxRef.current.offsetWidth}px` : "320px",
+              maxWidth: "100%",
+              marginTop: 10,
+              accentColor: "#2563eb",
+            }}
+          />
+        </div>
+      )}
 
       {aspectDiffers && (
         <p className="compare-aspect-note">

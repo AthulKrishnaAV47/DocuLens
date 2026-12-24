@@ -21,15 +21,10 @@ import { StageStatusIcon } from "./ProcessingStage.jsx";
 import { FullViewInspector } from "./ImageComparison.jsx";
 
 /**
- * Configurable automatic presentation settings (no scattered magic numbers).
+ * Maximum brief settle delay (ms) when transitioning from live background
+ * processing to the final result (never applied when viewing history).
  */
-export const PRESENTATION_CONFIG = {
-  autoPlayDefault: true,
-  stepDurationMs: 5000, // 5 seconds per processing step (Steps 1-8)
-  finalResultDurationMs: 10000, // 10 seconds for Final Result presentation
-  transitionDurationMs: 400, // ~400 ms slide/fade transition
-  tickIntervalMs: 100, // 100 ms countdown resolution
-};
+export const TRANSITION_MAX_MS = 1500;
 
 const PRESET_NAMES = {
   color_scan: "Color Scan",
@@ -199,7 +194,7 @@ function PresentationStageSlide({ stage, totalSteps, job, originalUrl, onInspect
       key={`${job.job_id}_${job.run_version}_${stage.id}`}
       className="pres-slide-stage"
       style={{
-        animationDuration: `${PRESENTATION_CONFIG.transitionDurationMs}ms`,
+        animationDuration: "250ms",
       }}
       aria-label={`Step ${stage.number} of ${totalSteps}: ${stage.name}`}
     >
@@ -370,11 +365,12 @@ function PresentationStageSlide({ stage, totalSteps, job, originalUrl, onInspect
 }
 
 /**
- * PowerPoint-style Automatic Presentation Mode for DocuLens Processing Results.
- * - Starts automatically at Step 1 ONLY once backend processing is completed.
- * - Advances Steps 1 -> 8 (5s each) -> Final Result (10s), then stops on Final Result.
- * - Provides Previous, Pause/Resume, Next, Replay, and Skip to Final Result controls.
- * - Strict timer cleanup on unmount, job change, run_version change, or status change.
+ * Live Processing Output & Step-by-Step Progression:
+ * - Displays the current step's output photo front-and-center as processing runs,
+ *   advancing to the next photo in at most 1.5s (only during an active run, never
+ *   when opening completed history items).
+ * - Keeps the processing step list/status in the background below the photo.
+ * - No Next/Previous/Pause slideshow buttons and no 3s/5s timer.
  */
 function ProcessingPipeline({
   job,
@@ -384,484 +380,187 @@ function ProcessingPipeline({
 }) {
   const stages = job?.stages || [];
   const totalStages = stages.length;
-  const hasFinalSlide = Boolean(finalResultNode);
-  const finalSlideIndex = totalStages; // index 8 when 8 stages exist
-  const maxSlideIndex = hasFinalSlide ? finalSlideIndex : Math.max(0, totalStages - 1);
-
   const isCompleted = job?.status === "completed" && totalStages > 0;
-  const jobRunKey = `${job?.job_id || ""}:${job?.run_version ?? 0}:${isCompleted ? "ready" : "pending"}`;
+  const jobRunKey = `${job?.job_id || ""}:${job?.run_version ?? 0}`;
 
-  const [slideIndex, setSlideIndex] = useState(0);
-  const [isPlaying, setIsPlaying] = useState(PRESENTATION_CONFIG.autoPlayDefault);
-  const [presentationDone, setPresentationDone] = useState(false);
-  const [remainingMs, setRemainingMs] = useState(PRESENTATION_CONFIG.stepDurationMs);
-  const [replaySeed, setReplaySeed] = useState(0);
+  const [displayIdx, setDisplayIdx] = useState(0);
+  const [showFinal, setShowFinal] = useState(false);
+  const [showAllPhases, setShowAllPhases] = useState(false);
   const [inspected, setInspected] = useState(null);
+  const wasActiveRef = useRef(false);
+  const advanceTimerRef = useRef(null);
 
-  const timerRef = useRef(null);
-  const lastTickRef = useRef(0);
-  const slideIndexRef = useRef(0);
-  const remainingMsRef = useRef(PRESENTATION_CONFIG.stepDurationMs);
-
-  const clearTimer = useCallback(() => {
-    if (timerRef.current !== null) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
+  const clearAdvanceTimer = useCallback(() => {
+    if (advanceTimerRef.current !== null) {
+      clearTimeout(advanceTimerRef.current);
+      advanceTimerRef.current = null;
     }
   }, []);
 
-  const getSlideDuration = useCallback(
-    (idx) =>
-      hasFinalSlide && idx === finalSlideIndex
-        ? PRESENTATION_CONFIG.finalResultDurationMs
-        : PRESENTATION_CONFIG.stepDurationMs,
-    [hasFinalSlide, finalSlideIndex]
-  );
-
-  // Keep refs in sync with React state
+  // Initialize on job/run change: if already completed (e.g. history), jump straight to Final Result
   useEffect(() => {
-    slideIndexRef.current = slideIndex;
-  }, [slideIndex]);
-
-  useEffect(() => {
-    remainingMsRef.current = remainingMs;
-  }, [remainingMs]);
-
-  // Reset & start presentation cleanly whenever a completed job/run becomes ready
-  useEffect(() => {
-    clearTimer();
+    clearAdvanceTimer();
     setInspected(null);
-
-    if (!isCompleted) {
-      slideIndexRef.current = 0;
-      remainingMsRef.current = PRESENTATION_CONFIG.stepDurationMs;
-      setSlideIndex(0);
-      setIsPlaying(false);
-      setPresentationDone(false);
-      setRemainingMs(PRESENTATION_CONFIG.stepDurationMs);
-      return undefined;
+    setShowAllPhases(false);
+    const active = job?.status === "queued" || job?.status === "processing";
+    wasActiveRef.current = active;
+    if (isCompleted && !active) {
+      setDisplayIdx(totalStages);
+      setShowFinal(true);
+    } else {
+      setDisplayIdx(0);
+      setShowFinal(false);
     }
+    return () => clearAdvanceTimer();
+  }, [jobRunKey, clearAdvanceTimer]);
 
-    slideIndexRef.current = 0;
-    remainingMsRef.current = PRESENTATION_CONFIG.stepDurationMs;
-    setSlideIndex(0);
-    setPresentationDone(false);
-    setIsPlaying(PRESENTATION_CONFIG.autoPlayDefault);
-    setRemainingMs(PRESENTATION_CONFIG.stepDurationMs);
-
-    return () => {
-      clearTimer();
-    };
-  }, [jobRunKey, isCompleted, clearTimer]);
-
-  // Active countdown timer (StrictMode-safe: zero nested state updaters, never skips steps)
+  // Track if this job was actively running
   useEffect(() => {
-    clearTimer();
-    if (!isCompleted || !isPlaying || presentationDone) {
+    if (job?.status === "queued" || job?.status === "processing") {
+      wasActiveRef.current = true;
+      setShowFinal(false);
+    }
+  }, [job?.status]);
+
+  // Advance current output photo -> next photo in <= 1.5s when next stage (or final) is ready
+  useEffect(() => {
+    clearAdvanceTimer();
+    if (!job || totalStages === 0 || job.status === "failed" || showFinal) {
       return undefined;
     }
 
-    lastTickRef.current = Date.now();
-    timerRef.current = setInterval(() => {
-      const now = Date.now();
-      const delta = Math.max(0, now - lastTickRef.current);
-      lastTickRef.current = now;
+    // If loaded completed without active run, show final immediately
+    if (isCompleted && !wasActiveRef.current) {
+      setShowFinal(true);
+      return undefined;
+    }
 
-      const nextRemaining = remainingMsRef.current - delta;
-      if (nextRemaining > 0) {
-        remainingMsRef.current = nextRemaining;
-        setRemainingMs(nextRemaining);
-        return;
+    const currentStage = stages[displayIdx];
+    const currentReady =
+      currentStage &&
+      (currentStage.status === "completed" || currentStage.status === "skipped");
+
+    if (!currentReady) {
+      return undefined;
+    }
+
+    // Advance to next photo (or final result) in 1.5s max
+    advanceTimerRef.current = setTimeout(() => {
+      if (displayIdx < totalStages - 1) {
+        setDisplayIdx((idx) => idx + 1);
+      } else if (isCompleted) {
+        wasActiveRef.current = false;
+        setShowFinal(true);
       }
+    }, TRANSITION_MAX_MS);
 
-      const curIdx = slideIndexRef.current;
-      if (curIdx < maxSlideIndex) {
-        const nextIdx = curIdx + 1;
-        const nextDur = getSlideDuration(nextIdx);
-        slideIndexRef.current = nextIdx;
-        remainingMsRef.current = nextDur;
-        setSlideIndex(nextIdx);
-        setRemainingMs(nextDur);
-      } else {
-        // Finished Final Result 10s display period -> stop timer and stay on Final Result
-        remainingMsRef.current = 0;
-        setRemainingMs(0);
-        setIsPlaying(false);
-        setPresentationDone(true);
-        clearTimer();
-      }
-    }, PRESENTATION_CONFIG.tickIntervalMs);
+    return () => clearAdvanceTimer();
+  }, [job, stages, totalStages, displayIdx, isCompleted, showFinal, clearAdvanceTimer]);
 
-    return () => {
-      clearTimer();
-    };
-  }, [
-    isCompleted,
-    isPlaying,
-    presentationDone,
-    maxSlideIndex,
-    getSlideDuration,
-    clearTimer,
-    replaySeed,
-  ]);
-
-  // Extra unmount cleanup guard
-  useEffect(() => () => clearTimer(), [clearTimer]);
+  useEffect(() => () => clearAdvanceTimer(), [clearAdvanceTimer]);
 
   if (!job || totalStages === 0) return null;
 
-  // Live Processing / Failure state (BEFORE presentation starts)
-  if (!isCompleted) {
-    const runningStage = stages.find((s) => s.status === "running");
-    const finishedCount = stages.filter(
-      (s) => s.status === "completed" || s.status === "skipped"
-    ).length;
-
-    return (
-      <section
-        id="processing-journey-section"
-        className="card journey-presentation-card"
-        aria-label="Processing Results"
-      >
-        <div className="journey-pres-header">
-          <div>
-            <h2 className="card-title">
-              <Workflow size={19} />
-              <span>Processing Results</span>
-            </h2>
-            <p className="card-subtitle" aria-live="polite">
-              {job.status === "failed"
-                ? "Processing stopped before completion."
-                : runningStage
-                ? `Running Step ${runningStage.number} of ${totalStages}: ${runningStage.name}…`
-                : "Preparing OpenCV processing stages…"}
-            </p>
-          </div>
-
-          <div className="journey-pres-badges">
-            <span className="badge">{PRESET_NAMES[job.preset] || job.preset}</span>
-            <span
-              className={`badge ${
-                job.status === "failed" ? "badge-error" : "badge-primary"
-              }`}
-            >
-              {job.progress}% &bull; {job.status}
-            </span>
-          </div>
-        </div>
-
-        <div className="pipeline-summary">
-          <div className="pipeline-progress-row">
-            <span>Actual Backend Processing Progress</span>
-            <span>
-              {finishedCount} / {totalStages} stages
-            </span>
-          </div>
-          <div
-            className="progress-track"
-            role="progressbar"
-            aria-valuenow={job.progress}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-label="Document processing progress"
-          >
-            <div className="progress-fill" style={{ width: `${job.progress}%` }} />
-          </div>
-        </div>
-
-        {job.status === "failed" ? (
-          <div className="pipeline-error-box" role="alert">
-            <div className="alert-left">
-              <AlertCircle size={18} />
-              <span>{job.error || "Document processing encountered an error."}</span>
-            </div>
-            {onRetry && (
-              <button type="button" className="btn btn-secondary btn-sm" onClick={onRetry}>
-                <RotateCcw size={14} />
-                <span>Retry</span>
-              </button>
-            )}
-          </div>
-        ) : (
-          <div className="pres-live-wait">
-            <Loader2 size={24} className="spin" color="var(--color-primary)" />
-            <span>
-              Generating genuine OpenCV stage outputs… Automatic presentation will begin at Step 1 once processing finishes.
-            </span>
-          </div>
-        )}
-      </section>
-    );
-  }
-
-  // Completed job: PowerPoint-style Automatic Presentation Mode
-  const safeSlideIndex = Math.min(Math.max(0, slideIndex), maxSlideIndex);
-  const isFinalSlide = hasFinalSlide && safeSlideIndex === finalSlideIndex;
-  const activeStage = !isFinalSlide ? stages[safeSlideIndex] : null;
-  const totalSlides = maxSlideIndex + 1;
-  const presentationPct = Math.round(((safeSlideIndex + 1) / totalSlides) * 100);
-  const currentDurationMs = getSlideDuration(safeSlideIndex);
-
-  const handlePrevious = () => {
-    if (safeSlideIndex <= 0) return;
-    const nextIdx = safeSlideIndex - 1;
-    setIsPlaying(false); // Manual navigation pauses auto-play
-    setPresentationDone(false);
-    setSlideIndex(nextIdx);
-    setRemainingMs(getSlideDuration(nextIdx));
-  };
-
-  const handleNext = () => {
-    if (safeSlideIndex >= maxSlideIndex) return;
-    const nextIdx = safeSlideIndex + 1;
-    setIsPlaying(false); // Manual navigation pauses auto-play
-    setPresentationDone(false);
-    setSlideIndex(nextIdx);
-    setRemainingMs(getSlideDuration(nextIdx));
-  };
-
-  const handleTogglePlay = () => {
-    if (presentationDone) {
-      // Restart from Step 1 if already finished
-      setSlideIndex(0);
-      setPresentationDone(false);
-      setRemainingMs(PRESENTATION_CONFIG.stepDurationMs);
-      setIsPlaying(true);
-      return;
-    }
-    setIsPlaying((prev) => {
-      if (!prev && remainingMs <= 0) {
-        setRemainingMs(currentDurationMs);
-      }
-      return !prev;
-    });
-  };
-
-  const handleReplay = () => {
-    clearTimer();
-    slideIndexRef.current = 0;
-    remainingMsRef.current = PRESENTATION_CONFIG.stepDurationMs;
-    setSlideIndex(0);
-    setPresentationDone(false);
-    setRemainingMs(PRESENTATION_CONFIG.stepDurationMs);
-    setIsPlaying(true);
-    setReplaySeed((s) => s + 1);
-  };
-
-  const handleSkipToFinal = () => {
-    clearTimer();
-    setSlideIndex(maxSlideIndex);
-    setPresentationDone(false);
-    setIsPlaying(false);
-    setRemainingMs(0);
-    setPresentationDone(true);
-  };
-
-  const handleSelectDot = (idx) => {
-    if (idx < 0 || idx > maxSlideIndex) return;
-    setIsPlaying(false); // Manual navigation pauses auto-play
-    setPresentationDone(false);
-    setSlideIndex(idx);
-    setRemainingMs(getSlideDuration(idx));
-  };
-
-  const headerStageTitle = isFinalSlide
-    ? "Final Enhanced Result"
-    : activeStage?.name || "";
-
-  const headerStepLabel = isFinalSlide
-    ? "Final Result"
-    : `Step ${activeStage.number} of ${totalStages}`;
+  const safeIdx = Math.min(displayIdx, totalStages - 1);
+  const currentStage = stages[safeIdx];
+  const nextStage = safeIdx < totalStages - 1 ? stages[safeIdx + 1] : null;
+  const stepPct = Math.round(((safeIdx + 1) / (totalStages + 1)) * 100);
 
   return (
     <section
       id="processing-journey-section"
       className="card journey-presentation-card"
-      aria-label="Processing Results Presentation"
+      aria-label="Processing Results"
     >
-      {/* Presentation Header */}
-      <div className="journey-pres-header">
-        <div>
-          <h2 className="card-title">
-            <Workflow size={19} />
-            <span>Processing Results</span>
-          </h2>
-          <p className="card-subtitle" aria-live="polite">
-            <strong>{headerStepLabel}</strong> &mdash; {headerStageTitle}
-            {job.processing_elapsed_ms != null && (
-              <> &bull; Total backend time: {job.processing_elapsed_ms} ms</>
-            )}
-          </p>
-        </div>
-
-        <div className="journey-pres-badges">
-          <span className="badge badge-primary">{headerStepLabel}</span>
-          <span
-            className={`badge text-mono ${
-              presentationDone
-                ? "badge-success"
-                : isPlaying
-                ? "badge-primary"
-                : ""
-            }`}
-            aria-label="Presentation timer status"
-          >
-            <Clock size={12} style={{ marginRight: 4 }} aria-hidden="true" />
-            {presentationDone
-              ? "Complete"
-              : isPlaying
-              ? `Auto · ${formatSeconds(remainingMs)}`
-              : `Paused · ${formatSeconds(remainingMs)}`}
-          </span>
-        </div>
-      </div>
-
-      {/* Overall Presentation Progress & Clickable Step Indicator */}
-      <div className="pres-progress-block">
-        <div className="pipeline-progress-row">
-          <span>
-            Presentation Progress ({safeSlideIndex + 1} / {totalSlides})
-          </span>
-          <span className="text-mono">{presentationPct}%</span>
-        </div>
-        <div
-          className="progress-track"
-          role="progressbar"
-          aria-valuenow={presentationPct}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-label="Presentation progress"
-        >
-          <div className="progress-fill" style={{ width: `${presentationPct}%` }} />
-        </div>
-
-        <nav className="pres-dot-nav" aria-label="Presentation slides">
-          {stages.map((st, idx) => (
-            <button
-              key={st.id}
-              type="button"
-              className={`pres-dot-btn ${safeSlideIndex === idx ? "active" : ""} ${
-                idx < safeSlideIndex ? "visited" : ""
-              }`}
-              aria-current={safeSlideIndex === idx ? "step" : undefined}
-              onClick={() => handleSelectDot(idx)}
-              title={`Step ${st.number}: ${st.name}`}
-            >
-              {st.number}
-            </button>
-          ))}
-          {hasFinalSlide && (
-            <button
-              type="button"
-              className={`pres-dot-btn pres-dot-final ${isFinalSlide ? "active" : ""}`}
-              aria-current={isFinalSlide ? "step" : undefined}
-              onClick={() => handleSelectDot(finalSlideIndex)}
-              title="Final Enhanced Result"
-            >
-              Final
-            </button>
-          )}
-        </nav>
-      </div>
-
-      {/* Main Content — Displays ONLY the currently active slide (Step 1-8 OR Final Result) */}
-      <div className="pres-slide-viewport">
-        {isFinalSlide ? (
-          <div
-            key={`${job.job_id}_${job.run_version}_final_slide`}
-            className="pres-slide-stage pres-final-slide-wrap"
-            style={{
-              animationDuration: `${PRESENTATION_CONFIG.transitionDurationMs}ms`,
-            }}
-          >
-            <div className="pres-final-status-banner" role="status" aria-live="polite">
-              <CheckCircle2 size={16} color="var(--color-success)" aria-hidden="true" />
-              <span>
-                {presentationDone
-                  ? "Presentation complete — full manual control active on Final Result."
-                  : isPlaying
-                  ? `Showing Final Result (${formatSeconds(remainingMs)} remaining before automatic timer stops).`
-                  : `Presentation paused on Final Result (${formatSeconds(remainingMs)} remaining).`}
+      {/* Front & Center: Current Processing Output Photo OR Final Enhanced Result */}
+      {showFinal && isCompleted ? (
+        finalResultNode
+      ) : (
+        <>
+          <div className="journey-pres-header">
+            <div>
+              <h2 className="card-title">
+                <Workflow size={19} />
+                <span>{currentStage ? currentStage.name : "Processing Document"}</span>
+              </h2>
+              <p className="card-subtitle" aria-live="polite">
+                {job.status === "failed"
+                  ? "Processing stopped before completion."
+                  : `Step ${safeIdx + 1} of ${totalStages}`}
+              </p>
+            </div>
+            <div className="journey-pres-badges">
+              <span className="badge">{PRESET_NAMES[job.preset] || job.preset}</span>
+              <span
+                className={`badge ${
+                  job.status === "failed" ? "badge-error" : "badge-primary"
+                }`}
+              >
+                {job.status === "failed"
+                  ? "failed"
+                  : `Step ${safeIdx + 1} / ${totalStages}`}
               </span>
             </div>
-            {finalResultNode}
           </div>
-        ) : (
-          <PresentationStageSlide
-            key={`${job.job_id}_${job.run_version}_${activeStage.id}`}
-            stage={activeStage}
-            totalSteps={totalStages}
-            job={job}
-            originalUrl={originalUrl}
-            onInspect={(st, url) => setInspected({ stage: st, url })}
-          />
-        )}
-      </div>
 
-      {/* Presentation Footer Controls */}
-      <div className="pres-footer-controls" role="toolbar" aria-label="Presentation controls">
-        <div className="pres-footer-group">
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            disabled={safeSlideIndex <= 0}
-            onClick={handlePrevious}
-          >
-            <ChevronLeft size={15} aria-hidden="true" />
-            <span>Previous</span>
-          </button>
-
-          <button
-            type="button"
-            className={`btn btn-sm ${isPlaying ? "btn-secondary" : "btn-primary"}`}
-            onClick={handleTogglePlay}
-          >
-            {isPlaying ? (
-              <>
-                <Pause size={14} aria-hidden="true" />
-                <span>Pause</span>
-              </>
-            ) : (
-              <>
-                <Play size={14} aria-hidden="true" />
-                <span>{presentationDone ? "Play Again" : "Resume"}</span>
-              </>
-            )}
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            disabled={safeSlideIndex >= maxSlideIndex}
-            onClick={handleNext}
-          >
-            <span>Next</span>
-            <ChevronRight size={15} aria-hidden="true" />
-          </button>
-        </div>
-
-        <div className="pres-footer-group">
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={handleReplay}
-          >
-            <RotateCcw size={14} aria-hidden="true" />
-            <span>Replay</span>
-          </button>
-
-          {hasFinalSlide && !isFinalSlide && (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={handleSkipToFinal}
-            >
-              <SkipForward size={14} aria-hidden="true" />
-              <span>Skip to Final Result</span>
-            </button>
+          {job.status === "failed" ? (
+            <div className="pipeline-error-box" role="alert">
+              <div className="alert-left">
+                <AlertCircle size={18} />
+                <span>{job.error || "Document processing encountered an error."}</span>
+              </div>
+              {onRetry && (
+                <button type="button" className="btn btn-secondary btn-sm" onClick={onRetry}>
+                  <RotateCcw size={14} />
+                  <span>Retry</span>
+                </button>
+              )}
+            </div>
+          ) : currentStage &&
+            (currentStage.status === "completed" || currentStage.status === "skipped") ? (
+            <PresentationStageSlide
+              key={`${job.job_id}_${job.run_version}_${currentStage.id}`}
+              stage={currentStage}
+              totalSteps={totalStages}
+              job={job}
+              originalUrl={originalUrl}
+              onInspect={(stageObj, url) => setInspected({ stage: stageObj, url })}
+            />
+          ) : (
+            <div className="pres-live-wait">
+              <Loader2 size={24} className="spin" color="var(--color-primary)" />
+              <span>Running background OpenCV processing…</span>
+            </div>
           )}
-        </div>
-      </div>
+
+          {/* Bottom indicator: only display processing the next step */}
+          {job.status !== "failed" && (
+            <div style={{ marginTop: 14, paddingTop: 10, borderTop: "1px solid var(--border-subtle, #e2e8f0)" }}>
+              <div className="pipeline-progress-row" style={{ marginBottom: 6 }}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                  <Loader2 size={14} className="spin" color="var(--color-primary)" />
+                  <span>
+                    {nextStage
+                      ? `Processing next step: Step ${nextStage.number} — ${nextStage.name}…`
+                      : "Processing next step: Final Enhanced Output…"}
+                  </span>
+                </span>
+                <span className="text-mono">{stepPct}%</span>
+              </div>
+              <div
+                className="progress-track"
+                role="progressbar"
+                aria-valuenow={stepPct}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label="Step processing progress"
+              >
+                <div className="progress-fill" style={{ width: `${stepPct}%` }} />
+              </div>
+            </div>
+          )}
+        </>
+      )}
 
       <FullViewInspector
         open={Boolean(inspected)}
