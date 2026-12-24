@@ -1,17 +1,24 @@
+from __future__ import annotations
+
 import cv2
 import numpy as np
 
 
-def order_points(pts: np.ndarray) -> np.ndarray:
-    """Orders 4 corner points consistently as: top-left, top-right, bottom-right, bottom-left."""
-    rect = np.zeros((4, 2), dtype="float32")
-    s = pts.sum(axis=1)
-    rect[0] = pts[np.argmin(s)]
-    rect[2] = pts[np.argmax(s)]
-    diff = np.diff(pts, axis=1)
-    rect[1] = pts[np.argmin(diff)]
-    rect[3] = pts[np.argmax(diff)]
-    return rect
+def order_points(pts: np.ndarray | list) -> np.ndarray:
+    """
+    Orders 4 corner points consistently as (TL, TR, BR, BL) using centroid-angle
+    sorting so heavily rotated or perspective-tilted documents never twist.
+    """
+    pts = np.asarray(pts, dtype="float32").reshape(4, 2)
+    center = pts.mean(axis=0)
+    angles = np.arctan2(pts[:, 1] - center[1], pts[:, 0] - center[0])
+    
+    # Clockwise in image coordinates (y down)
+    cw_order = pts[np.argsort(angles)]
+    
+    # Pick top-left as the point minimizing (x + y)
+    tl_idx = int(np.argmin(cw_order.sum(axis=1)))
+    return np.roll(cw_order, -tl_idx, axis=0).astype("float32")
 
 
 def _validate_quad(
@@ -25,12 +32,12 @@ def _validate_quad(
     max_angle: float = 145.0,
 ) -> tuple[bool, float]:
     """Validates quad area, aspect ratio, convexity, and interior angles."""
-    ordered = order_points(pts.reshape(4, 2).astype(np.float32))
+    ordered = order_points(pts)
     area = float(cv2.contourArea(ordered))
     if area < min_area_ratio * img_area or area > max_area_ratio * img_area:
         return False, 0.0
 
-    if not cv2.isContourConvex(ordered.astype(np.int32)):
+    if not cv2.isContourConvex(ordered.reshape(-1, 1, 2).astype(np.int32)):
         return False, 0.0
 
     tl, tr, br, bl = ordered
@@ -55,7 +62,7 @@ def _validate_quad(
     return True, max(0.0, 1.0 - (max_dev / 55.0))
 
 
-def _default_inset_corners(h: int, w: int, margin: float = 0.05) -> list:
+def _default_inset_corners(h: int, w: int, margin: float = 0.05) -> list[list[float]]:
     """Returns a 5% inset rectangle so the UI always has draggable corner handles."""
     mx, my = w * margin, h * margin
     return [
@@ -66,15 +73,15 @@ def _default_inset_corners(h: int, w: int, margin: float = 0.05) -> list:
     ]
 
 
-def _draw_detected_contour(image: np.ndarray, corners: list) -> np.ndarray:
+def _draw_detected_contour(image: np.ndarray, corners: list | np.ndarray) -> np.ndarray:
     """Draws the detected 4-point polygon and corner markers on a copy of the image."""
     vis = image.copy()
-    pts = np.array(corners, dtype=np.int32)
+    pts = np.asarray(corners, dtype=np.int32).reshape(-1, 1, 2)
     thickness = max(2, int(round(max(image.shape[:2]) / 300.0)))
     radius = max(5, thickness * 3)
     cv2.polylines(vis, [pts], isClosed=True, color=(0, 255, 0), thickness=thickness)
-    for x, y in pts:
-        cv2.circle(vis, (int(x), int(y)), radius, (0, 0, 255), -1)
+    for pt in pts.reshape(-1, 2):
+        cv2.circle(vis, (int(pt[0]), int(pt[1])), radius, (0, 0, 255), -1)
     return vis
 
 
@@ -109,7 +116,12 @@ def _grabcut_mask(bgr_small: np.ndarray, work_w: int, work_h: int) -> np.ndarray
     if h < 20 or w < 20:
         return None
     mask = np.zeros((h, w), dtype=np.uint8)
-    rect = (max(1, int(w * 0.03)), max(1, int(h * 0.03)), max(10, int(w * 0.94)), max(10, int(h * 0.94)))
+    rect = (
+        max(1, int(w * 0.03)),
+        max(1, int(h * 0.03)),
+        min(w - 2, max(10, int(w * 0.94))),
+        min(h - 2, max(10, int(h * 0.94))),
+    )
     bgd_model = np.zeros((1, 65), np.float64)
     fgd_model = np.zeros((1, 65), np.float64)
     try:
@@ -122,10 +134,7 @@ def _grabcut_mask(bgr_small: np.ndarray, work_w: int, work_h: int) -> np.ndarray
     return cv2.resize(fg, (work_w, work_h), interpolation=cv2.INTER_NEAREST)
 
 
-def _contours_to_quads(
-    binary_map: np.ndarray,
-    img_area: float,
-) -> list[tuple[np.ndarray, float]]:
+def _contours_to_quads(binary_map: np.ndarray, img_area: float) -> list[tuple[np.ndarray, float]]:
     """Extracts valid 4-point convex quads from contours and their convex hulls."""
     padded = cv2.copyMakeBorder(binary_map, 2, 2, 2, 2, cv2.BORDER_CONSTANT, value=0)
     contours, _ = cv2.findContours(padded, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
@@ -203,8 +212,12 @@ def _hough_quads_from_mask(mask: np.ndarray, img_area: float) -> list[tuple[np.n
     outline = cv2.Canny(filled, 50, 150)
 
     raw_lines = cv2.HoughLinesP(
-        outline, 1, np.pi / 180.0, threshold=28,
-        minLineLength=max(35, int(min(h, w) * 0.14)), maxLineGap=45,
+        outline,
+        1,
+        np.pi / 180.0,
+        threshold=28,
+        minLineLength=max(35, int(min(h, w) * 0.14)),
+        maxLineGap=45,
     )
     if raw_lines is None:
         return []
@@ -261,8 +274,10 @@ def _hough_quads_from_mask(mask: np.ndarray, img_area: float) -> list[tuple[np.n
                         continue
                     pts = np.stack(pts_list, axis=0)
                     if (
-                        np.any(pts[:, 0] < -0.08 * w) or np.any(pts[:, 0] > 1.08 * w)
-                        or np.any(pts[:, 1] < -0.08 * h) or np.any(pts[:, 1] > 1.08 * h)
+                        np.any(pts[:, 0] < -0.08 * w)
+                        or np.any(pts[:, 0] > 1.08 * w)
+                        or np.any(pts[:, 1] < -0.08 * h)
+                        or np.any(pts[:, 1] > 1.08 * h)
                     ):
                         continue
                     pts[:, 0] = np.clip(pts[:, 0], 0.0, w - 1.0)
@@ -308,8 +323,14 @@ def _score_quad(pts: np.ndarray, angle_score: float, grad_map: np.ndarray, lab_f
             in_pts = seg + normal[None, :] * 8.0
             out_pts = seg - normal[None, :] * 8.0
             valid = (
-                (in_pts[:, 0] >= 0) & (in_pts[:, 0] < w) & (in_pts[:, 1] >= 0) & (in_pts[:, 1] < h)
-                & (out_pts[:, 0] >= 0) & (out_pts[:, 0] < w) & (out_pts[:, 1] >= 0) & (out_pts[:, 1] < h)
+                (in_pts[:, 0] >= 0)
+                & (in_pts[:, 0] < w)
+                & (in_pts[:, 1] >= 0)
+                & (in_pts[:, 1] < h)
+                & (out_pts[:, 0] >= 0)
+                & (out_pts[:, 0] < w)
+                & (out_pts[:, 1] >= 0)
+                & (out_pts[:, 1] < h)
             )
             if np.any(valid):
                 diff = np.linalg.norm(
@@ -322,11 +343,24 @@ def _score_quad(pts: np.ndarray, angle_score: float, grad_map: np.ndarray, lab_f
     mean_edge = float(np.mean(edge_scores)) if edge_scores else 0.0
     min_edge = float(np.min(edge_scores)) if edge_scores else 0.0
     mean_contrast = float(np.mean(contrast_scores)) if contrast_scores else 0.0
-    border_corners = int(np.sum(
-        (pts[:, 0] <= 3.0) | (pts[:, 0] >= w - 4.0) | (pts[:, 1] <= 3.0) | (pts[:, 1] >= h - 4.0)
-    ))
+    border_corners = int(
+        np.sum((pts[:, 0] <= 3.0) | (pts[:, 0] >= w - 4.0) | (pts[:, 1] <= 3.0) | (pts[:, 1] >= h - 4.0))
+    )
     area_score = float(np.clip(area_ratio, 0.05, 0.90) ** 0.25)
     penalty = 0.12 * border_touch + 0.07 * max(0, border_corners - 1)
+
+    # Inner-photo / dark-graphic guard: reject dark regions (e.g. ID photo/shirt)
+    # surrounded by bright white paper
+    if area_ratio < 0.55:
+        mask_in = np.zeros((h, w), dtype=np.uint8)
+        cv2.fillPoly(mask_in, [pts.astype(np.int32)], 255)
+        ring = cv2.dilate(mask_in, np.ones((21, 21), np.uint8)) - mask_in
+        l_ch = lab_f32[:, :, 0]
+        if np.any(mask_in > 0) and np.any(ring > 0):
+            l_in = float(np.mean(l_ch[mask_in > 0]))
+            l_out = float(np.mean(l_ch[ring > 0]))
+            if l_out > 185.0 and l_in < l_out - 25.0:
+                penalty += 0.45
 
     return 0.40 * mean_edge + 0.22 * min_edge + 0.25 * mean_contrast + 0.13 * area_score + 0.10 * angle_score - penalty
 
@@ -384,25 +418,39 @@ def detect_corners(image_input, return_steps: bool = False):
     sat_fg = _orient_foreground_mask(cv2.morphologyEx(sat_mask, cv2.MORPH_CLOSE, k9))
 
     mx, my = max(2, int(work_w * 0.04)), max(2, int(work_h * 0.04))
-    border_px = np.concatenate([
-        lab_f32[:my, :, :].reshape(-1, 3),
-        lab_f32[-my:, :, :].reshape(-1, 3),
-        lab_f32[:, :mx, :].reshape(-1, 3),
-        lab_f32[:, -mx:, :].reshape(-1, 3),
-    ], axis=0)
+    border_px = np.concatenate(
+        [
+            lab_f32[:my, :, :].reshape(-1, 3),
+            lab_f32[-my:, :, :].reshape(-1, 3),
+            lab_f32[:, :mx, :].reshape(-1, 3),
+            lab_f32[:, -mx:, :].reshape(-1, 3),
+        ],
+        axis=0,
+    )
     bg_lab = np.median(border_px, axis=0)
     lab_dist = np.linalg.norm(lab_f32 - bg_lab[None, None, :], axis=2)
     dist_u8 = np.clip(lab_dist * (255.0 / max(float(np.max(lab_dist)), 1.0)), 0, 255).astype(np.uint8)
     _, dist_mask = cv2.threshold(cv2.GaussianBlur(dist_u8, (5, 5), 0), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     dist_fg = _orient_foreground_mask(cv2.morphologyEx(dist_mask, cv2.MORPH_CLOSE, k9))
 
-    # Fast downscaled GrabCut
+    # Low-threshold border distance mask: catches light/pastel documents
+    dist_low = np.where(lab_dist > 12.0, np.uint8(255), np.uint8(0))
+    dist_low_fg = _orient_foreground_mask(cv2.morphologyEx(dist_low, cv2.MORPH_CLOSE, k9))
+
+    # High-saturation foreground mask: catches colored cards
+    sat_high = np.where(hsv[:, :, 1] > 22, np.uint8(255), np.uint8(0))
+    sat_high_fg = _orient_foreground_mask(cv2.morphologyEx(sat_high, cv2.MORPH_CLOSE, k9))
+
     gc_scale = max(work_w, work_h) / 220.0
-    gc_small = cv2.resize(resized, (max(20, int(work_w / gc_scale)), max(20, int(work_h / gc_scale))), interpolation=cv2.INTER_AREA)
+    gc_small = cv2.resize(
+        resized,
+        (max(20, int(work_w / gc_scale)), max(20, int(work_h / gc_scale))),
+        interpolation=cv2.INTER_AREA,
+    )
     gc_fg = _grabcut_mask(gc_small, work_w, work_h)
 
     tagged: list[tuple[np.ndarray, float, np.ndarray]] = []
-    cue_maps = [canny_auto, canny_sens, grad_bin, otsu_fg, sat_fg, dist_fg]
+    cue_maps = [canny_auto, canny_sens, grad_bin, otsu_fg, sat_fg, sat_high_fg, dist_fg, dist_low_fg]
     if gc_fg is not None:
         cue_maps.append(gc_fg)
 
@@ -410,7 +458,6 @@ def detect_corners(image_input, return_steps: bool = False):
         for pts, ang in _contours_to_quads(cmap, img_area):
             tagged.append((pts, ang, cmap))
 
-    # Hough-line quad fitting on foreground masks
     blurred_large = cv2.GaussianBlur(cv2.morphologyEx(l_ch, cv2.MORPH_CLOSE, k17), (5, 5), 0)
     _, otsu_l = cv2.threshold(blurred_large, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     otsu_large_fg = _orient_foreground_mask(cv2.morphologyEx(otsu_l, cv2.MORPH_CLOSE, k17))
@@ -423,7 +470,6 @@ def detect_corners(image_input, return_steps: bool = False):
         for pts, ang in _hough_quads_from_mask(opened, img_area):
             tagged.append((pts, ang, opened))
 
-    # Adaptive threshold fallback if no candidates yet
     if not tagged:
         adap = cv2.adaptiveThreshold(blurred_l, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 25, 6)
         adap_closed = cv2.morphologyEx(adap, cv2.MORPH_CLOSE, k5)
@@ -451,7 +497,22 @@ def detect_corners(image_input, return_steps: bool = False):
         if score > best_score:
             best_score, best_pts, best_map = score, pts, src_map
 
-    if best_pts is None or best_score < 0.12:
+    # If the image's outer border is already mostly bright paper (>60%), the document
+    # fills the frame — reject any small interior sub-crop (<75% area) like a photo/shirt.
+    border_l = np.concatenate([
+        l_ch[:my, :].ravel(), l_ch[-my:, :].ravel(),
+        l_ch[:, :mx].ravel(), l_ch[:, -mx:].ravel(),
+    ])
+    border_s = np.concatenate([
+        hsv[:my, :, 1].ravel(), hsv[-my:, :, 1].ravel(),
+        hsv[:, :mx, 1].ravel(), hsv[:, -mx:, 1].ravel(),
+    ])
+    border_paper_frac = float(np.mean((border_l > 185) & (border_s < 40)))
+    if best_pts is not None and border_paper_frac > 0.60:
+        if (cv2.contourArea(best_pts) / img_area) < 0.75:
+            best_pts = None
+
+    if best_pts is None or best_score < 0.20:
         fallback = _default_inset_corners(orig_h, orig_w)
         if not return_steps:
             return fallback, False
@@ -464,6 +525,7 @@ def detect_corners(image_input, return_steps: bool = False):
     scale_xy = np.array([orig_w / float(work_w), orig_h / float(work_h)], dtype=np.float32)
     final_pts = order_points(best_pts * scale_xy)
     corners_out = [[round(float(x), 1), round(float(y), 1)] for x, y in final_pts]
+
     if not return_steps:
         return corners_out, True
 
@@ -474,22 +536,93 @@ def detect_corners(image_input, return_steps: bool = False):
     }
 
 
-def warp_from_corners(image: np.ndarray, corners) -> np.ndarray:
-    """Applies a 4-point perspective transform using INTER_CUBIC interpolation."""
-    pts = np.array(corners, dtype="float32").reshape(4, 2)
+def _estimate_true_aspect_ratio(rect: np.ndarray, img_w: int, img_h: int) -> float | None:
+    """
+    Estimates the true width/height aspect ratio of a perspective-tilted rectangle
+    using vanishing points. Returns None if sides are nearly parallel.
+    """
+    tl, tr, br, bl = rect
+    p1 = np.array([tl[0], tl[1], 1.0], dtype=np.float64)
+    p2 = np.array([tr[0], tr[1], 1.0], dtype=np.float64)
+    p3 = np.array([bl[0], bl[1], 1.0], dtype=np.float64)
+    p4 = np.array([br[0], br[1], 1.0], dtype=np.float64)
+
+    u0, v0 = img_w * 0.5, img_h * 0.5
+
+    # Vanishing points of opposite edges
+    m1 = np.cross(p1, p2)
+    m2 = np.cross(p3, p4)
+    vp_h = np.cross(m1, m2)
+
+    n1 = np.cross(p1, p3)
+    n2 = np.cross(p2, p4)
+    vp_v = np.cross(n1, n2)
+
+    if abs(vp_h[2]) < 1e-6 or abs(vp_v[2]) < 1e-6:
+        return None
+
+    vh_x, vh_y = vp_h[0] / vp_h[2] - u0, vp_h[1] / vp_h[2] - v0
+    vv_x, vv_y = vp_v[0] / vp_v[2] - u0, vp_v[1] / vp_v[2] - v0
+    f2 = -(vh_x * vv_x + vh_y * vv_y)
+    if f2 <= 100.0:
+        return None
+
+    # Camera intrinsic inverse K^-1
+    K_inv = np.array(
+        [[1.0, 0.0, -u0], [0.0, 1.0, -v0], [0.0, 0.0, np.sqrt(f2)]],
+        dtype=np.float64,
+    )
+
+    try:
+        M = np.column_stack([p1, p2, p3])
+        lam = np.linalg.solve(M, p4)
+    except np.linalg.LinAlgError:
+        return None
+
+    if abs(lam[0]) < 1e-6:
+        return None
+
+    n2_s = lam[1] / lam[0]
+    n3_s = lam[2] / lam[0]
+    v_w = K_inv @ (n2_s * p2 - p1)
+    v_h = K_inv @ (n3_s * p3 - p1)
+    norm_h = float(np.linalg.norm(v_h))
+    if norm_h < 1e-6:
+        return None
+
+    ratio = float(np.linalg.norm(v_w)) / norm_h
+    if 0.2 <= ratio <= 5.0:
+        return ratio
+    return None
+
+
+def warp_from_corners(image: np.ndarray, corners: list | np.ndarray) -> np.ndarray:
+    """
+    Applies a perspective transform with vanishing-point aspect-ratio recovery
+    so tilted/foreshortened documents warp to natural proportions.
+    """
+    pts = np.asarray(corners, dtype="float32").reshape(4, 2)
     rect = order_points(pts)
-    (tl, tr, br, bl) = rect
+    tl, tr, br, bl = rect
 
     max_w = max(int(np.linalg.norm(br - bl)), int(np.linalg.norm(tr - tl)), 1)
     max_h = max(int(np.linalg.norm(tr - br)), int(np.linalg.norm(tl - bl)), 1)
+
+    img_h, img_w = image.shape[:2]
+    true_ratio = _estimate_true_aspect_ratio(rect, img_w, img_h)
+    if true_ratio is not None:
+        if true_ratio >= 1.0:
+            max_h = max(1, int(round(max_w / true_ratio)))
+        else:
+            max_w = max(1, int(round(max_h * true_ratio)))
 
     dst = np.array([[0, 0], [max_w - 1, 0], [max_w - 1, max_h - 1], [0, max_h - 1]], dtype="float32")
     M = cv2.getPerspectiveTransform(rect, dst)
     return cv2.warpPerspective(image, M, (max_w, max_h), flags=cv2.INTER_CUBIC)
 
 
-def detect_and_warp(image_input):
-    """Convenience wrapper for batch scripts like test_pipeline.py."""
+def detect_and_warp(image_input) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """Convenience wrapper for batch document scanning scripts."""
     image = cv2.imread(image_input) if isinstance(image_input, str) else image_input
     if image is None:
         return None, None

@@ -1,17 +1,28 @@
+from __future__ import annotations
+
 import cv2
 import numpy as np
+
+# Assumes detection module functions from the detection pipeline
 from detection import _draw_detected_contour, detect_corners, warp_from_corners
 
 
 class DocuLensEngine:
     """
-    Studio-grade CPU-only classical document enhancement and quality diagnostic engine.
-    Combines multi-scale illumination field normalization, chroma-gated paper whitening,
-    edge-preserving denoising, gradient-masked sharpening, and multi-scale Sauvola B&W.
+    Classical CPU-only document enhancement and quality diagnostic engine.
+    Designed for reliable, halo-free enhancement across white paper, colored forms,
+    shadowed receipts, and low-contrast phone captures.
     """
 
     def analyze_quality(self, image: np.ndarray) -> dict:
         """Evaluates sharpness, contrast, and specular glare for UI warnings."""
+        if image is None or image.size == 0:
+            return {
+                "flags": {"sharpness": "Red", "contrast": "Red", "glare": "Red"},
+                "raw": {"laplacian_var": 0.0, "std_dev": 0.0, "glare_ratio": 0.0},
+                "advice": "Empty or invalid image provided.",
+            }
+
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image
 
         lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
@@ -20,7 +31,7 @@ class DocuLensEngine:
         std_dev = float(np.std(gray))
         contrast = "Green" if std_dev >= 55 else ("Yellow" if std_dev >= 35 else "Red")
 
-        glare_ratio = float(np.sum(gray >= 245)) / gray.size
+        glare_ratio = float(np.sum(gray >= 245)) / float(gray.size)
         glare = "Green" if glare_ratio <= 0.05 else ("Yellow" if glare_ratio <= 0.15 else "Red")
 
         advice_parts = []
@@ -44,9 +55,8 @@ class DocuLensEngine:
 
     def _estimate_illumination_field(self, img: np.ndarray) -> np.ndarray:
         """
-        Estimates the smooth 2D paper illumination & color-cast field at a fixed
-        working scale so shadows and lighting gradients are removed uniformly
-        regardless of input resolution.
+        Estimates the smooth 2D illumination surface at a fixed 300px working scale
+        so shadow removal behaves consistently across all image resolutions.
         """
         h, w = img.shape[:2]
         work_max = 300.0
@@ -74,11 +84,8 @@ class DocuLensEngine:
         norm = (gray.astype(np.float32) / np.maximum(bg, 18.0)) * 255.0
         return np.clip(norm, 0, 255).astype(np.uint8)
 
-    def _gradient_masked_sharpen(self, l_channel: np.ndarray, amount: float = 0.65) -> np.ndarray:
-        """
-        Applies edge-only sharpening weighted by local gradient magnitude so small
-        text and thin table lines become crisp while flat paper stays grain-free.
-        """
+    def _edge_sharpen(self, l_channel: np.ndarray, amount: float = 0.35) -> np.ndarray:
+        """Sharpens real text/line edges without amplifying flat-paper grain."""
         l_f = l_channel.astype(np.float32)
         blurred = cv2.GaussianBlur(l_f, (0, 0), sigmaX=1.0)
         detail = l_f - blurred
@@ -86,74 +93,53 @@ class DocuLensEngine:
         gx = cv2.Sobel(l_f, cv2.CV_32F, 1, 0, ksize=3)
         gy = cv2.Sobel(l_f, cv2.CV_32F, 0, 1, ksize=3)
         grad = cv2.magnitude(gx, gy)
-        edge_mask = np.clip((grad - 4.0) / 22.0, 0.0, 1.0)
+        edge_mask = np.clip((grad - 6.0) / 28.0, 0.0, 1.0)
 
-        sharpened = l_f + amount * edge_mask * detail
-        return np.clip(sharpened, 0, 255).astype(np.uint8)
+        return np.clip(l_f + amount * edge_mask * detail, 0, 255).astype(np.uint8)
 
     def apply_color_scan(self, bgr_image: np.ndarray, return_steps: bool = False):
         """
-        Preset 1 (Default): Studio-grade Magic Color document scan.
-        - Removes uneven shadows & lighting casts via 2D illumination division
-        - Boosts local ink depth (morphological black-hat) so faint small text
-          and 1px table lines become dark and crisp without blurring
-        - Whitens only flat, low-chroma, edge-free paper background
-        - Applies gradient-masked sharpening for razor-sharp readability
+        Preset 1 (Default): Clean, natural document color scan.
+        - Normalizes uneven lighting primarily via luminance division (preserving
+          colored paper, stamps, and ink hues) with gentle 35% white-balance
+        - Applies mild CLAHE (clipLimit=1.5) for local contrast in shadowed areas
+        - Deepens ink cleanly without black-hat halos or paper-crease artifacts
+        - Applies edge-masked sharpening so small text stays crisp
         """
         if len(bgr_image.shape) == 2:
             return self.apply_bw_crisp(bgr_image, return_steps=return_steps)
 
-        # 1. Per-channel illumination field normalization + luminance-preserving blend
+        # 1. Illumination normalization: 65% luminance-preserving + 35% white-balance
         bg_bgr = self._estimate_illumination_field(bgr_image).astype(np.float32)
         bg_floor = np.percentile(bg_bgr, 12, axis=(0, 1)) * 0.65
         bg_safe = np.maximum(bg_bgr, np.maximum(bg_floor, 24.0))
 
         bgr_f32 = bgr_image.astype(np.float32)
-        wb_norm = np.clip((bgr_f32 / bg_safe) * 252.0, 0, 255)
+        wb_norm = np.clip((bgr_f32 / bg_safe) * 248.0, 0, 255)
         luma_bg = np.mean(bg_safe, axis=2, keepdims=True)
-        luma_norm = np.clip((bgr_f32 / np.maximum(luma_bg, 24.0)) * 252.0, 0, 255)
+        luma_norm = np.clip((bgr_f32 / np.maximum(luma_bg, 24.0)) * 248.0, 0, 255)
 
-        normalized = np.clip(0.75 * wb_norm + 0.25 * luma_norm, 0, 255).astype(np.uint8)
+        normalized = np.clip(0.35 * wb_norm + 0.65 * luma_norm, 0, 255).astype(np.uint8)
 
-        # 2. Lab conversion (no pre-blur so 1px small text stays 100% sharp)
+        # 2. Mild CLAHE on Lab L channel + clean tone curve
         lab = cv2.cvtColor(normalized, cv2.COLOR_BGR2LAB)
         l, a, b = cv2.split(lab)
 
-        l_f = l.astype(np.float32)
-        a_f = a.astype(np.float32) - 128.0
-        b_f = b.astype(np.float32) - 128.0
-        chroma = np.hypot(a_f, b_f)
+        clahe = cv2.createCLAHE(clipLimit=1.5, tileGridSize=(8, 8))
+        l_eq = clahe.apply(l)
+        l_blend = cv2.addWeighted(l, 0.55, l_eq, 0.45, 0)
 
-        # Local ink-depth boosting: darken pixels that are locally darker than nearby paper
-        local_paper = cv2.dilate(l_f, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
-        local_paper = cv2.GaussianBlur(local_paper, (0, 0), sigmaX=3.0)
-        ink_depth = np.clip(local_paper - l_f, 0.0, 255.0)
-        # Boost faint ink (ink_depth 8..60) strongly while ignoring flat paper noise (< 6)
-        ink_boost = np.where(ink_depth > 6.0, (ink_depth - 6.0) * 0.75, 0.0)
-        l_boosted = np.clip(l_f - ink_boost, 0.0, 255.0)
+        l_f = l_blend.astype(np.float32)
+        black_pt = float(np.percentile(l_f, 1.0))
+        white_pt = max(float(np.percentile(l_f, 94.0)), black_pt + 30.0)
+        l_rel = np.clip((l_f - black_pt * 0.6) / (white_pt - black_pt * 0.6), 0.0, 1.0)
 
-        # Edge- & chroma-gated paper whitening on flat background only
-        gx = cv2.Sobel(l_boosted, cv2.CV_32F, 1, 0, ksize=3)
-        gy = cv2.Sobel(l_boosted, cv2.CV_32F, 0, 1, ksize=3)
-        grad = cv2.magnitude(gx, gy)
-        flat_gate = np.clip(1.0 - (grad - 4.0) / 14.0, 0.0, 1.0) * np.clip(1.0 - (ink_depth - 4.0) / 8.0, 0.0, 1.0)
+        # Subtle S-curve: crisp dark text, clean bright paper
+        l_curved = np.where(l_rel < 0.85, np.power(l_rel / 0.85, 1.15) * 0.85, l_rel)
+        l_u8 = np.clip(l_curved * 255.0, 0, 255).astype(np.uint8)
+        l_sharp = self._edge_sharpen(l_u8, amount=0.35)
 
-        white_ref = max(float(np.percentile(l_boosted, 92.0)), 220.0)
-        l_rel = np.clip(l_boosted / white_ref, 0.0, 1.0)
-
-        luma_gate = np.clip((l_rel - 0.90) / 0.09, 0.0, 1.0)
-        chroma_gate = np.clip(1.0 - (chroma - 8.0) / 14.0, 0.0, 1.0)
-        paper_mask = luma_gate * chroma_gate * flat_gate
-
-        # Smoothly lift flat paper to pure white while keeping boosted ink dark
-        l_clean = np.clip((l_rel * (1.0 - paper_mask) + 1.0 * paper_mask) * 255.0, 0, 255).astype(np.uint8)
-        l_sharp = self._gradient_masked_sharpen(l_clean, amount=0.65)
-
-        vibrance = 1.15 * (1.0 - paper_mask) + 0.15 * paper_mask
-        a_out = np.clip(128.0 + a_f * vibrance, 0, 255).astype(np.uint8)
-        b_out = np.clip(128.0 + b_f * vibrance, 0, 255).astype(np.uint8)
-
-        final_bgr = cv2.cvtColor(cv2.merge([l_sharp, a_out, b_out]), cv2.COLOR_LAB2BGR)
+        final_bgr = cv2.cvtColor(cv2.merge([l_sharp, a, b]), cv2.COLOR_LAB2BGR)
         if return_steps:
             return final_bgr, {"illumination_normalized": normalized}
         return final_bgr
@@ -166,12 +152,11 @@ class DocuLensEngine:
         """
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image
         norm = self._remove_shadows(gray)
-        smooth = cv2.bilateralFilter(norm, d=5, sigmaColor=18, sigmaSpace=18)
+        smooth = cv2.bilateralFilter(norm, d=5, sigmaColor=16, sigmaSpace=16)
 
         h, w = smooth.shape
         img_f = smooth.astype(np.float32)
 
-        # Combine medium & large Sauvola windows so both small text and bold headers stay solid
         win_med = max(21, (min(h, w) // 26) | 1)
         win_lg = max(41, (min(h, w) // 10) | 1)
 
@@ -181,22 +166,21 @@ class DocuLensEngine:
             s = np.sqrt(np.maximum(sq - m * m, 0.0))
             return m * (1.0 + k * (s / 128.0 - 1.0)), s
 
-        t_med, std_med = _sauvola(win_med, 0.18)
-        t_lg, _ = _sauvola(win_lg, 0.15)
+        t_med, std_med = _sauvola(win_med, 0.16)
+        t_lg, _ = _sauvola(win_lg, 0.14)
         thresh = np.maximum(t_med, t_lg * 0.96)
 
-        is_text = (img_f < thresh) & ((std_med > 5.5) | (img_f < 140.0))
+        is_text = (img_f < thresh) & ((std_med > 5.0) | (img_f < 140.0))
         bw = np.where(is_text, np.uint8(0), np.uint8(255))
 
-        # Remove isolated 1px salt-and-pepper noise without eroding thin strokes
+        # Remove isolated 1-2px dust speckles without eroding thin strokes
         inv = 255 - bw
         num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(inv, connectivity=8)
         if num_labels > 1:
             areas = stats[:, cv2.CC_STAT_AREA]
             tiny = np.where((areas <= 2) & (np.arange(num_labels) > 0))[0]
             if tiny.size > 0:
-                mask_tiny = np.isin(labels, tiny)
-                bw[mask_tiny] = 255
+                bw[np.isin(labels, tiny)] = 255
 
         if return_steps:
             return bw, {"shadow_removed": norm}
@@ -220,7 +204,7 @@ _engine = DocuLensEngine()
 
 def process_scan(
     image: np.ndarray,
-    corners: list | None = None,
+    corners: list | np.ndarray | None = None,
     preset: str = "color_scan",
     crop: bool = True,
     return_steps: bool = False,
