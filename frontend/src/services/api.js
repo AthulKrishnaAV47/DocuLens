@@ -281,6 +281,10 @@ export function getStageImageUrl(jobId, stageId, cacheBust = "") {
   );
 }
 
+export async function extractJobOcr(jobId) {
+  return requestJson(`/api/jobs/${encodeURIComponent(jobId)}/ocr`);
+}
+
 export function getDownloadUrl(jobId, format = "png") {
   return buildUrl(
     `/api/jobs/${encodeURIComponent(jobId)}/download?format=${encodeURIComponent(format)}`
