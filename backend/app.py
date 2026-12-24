@@ -433,7 +433,7 @@ def api_samples():
         return jsonify({"error": auth_err[0]}), auth_err[1]
     if not SAMPLES_DIR.exists():
         return jsonify({"samples": []})
-    preferred = ["doc_0.jpg", "doc_1.jpg", "doc_2.jpg", "doc_5.jpg", "doc_10.jpg", "doc_12.jpg"]
+    preferred = ["doc_0.jpg", "doc_2.jpg", "doc_5.jpg", "doc_10.jpg", "doc_12.jpg"]
     available = [name for name in preferred if (SAMPLES_DIR / name).is_file()]
     if not available:
         available = sorted(p.name for p in SAMPLES_DIR.glob("*.jpg"))[:6]

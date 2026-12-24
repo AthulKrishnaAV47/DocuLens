@@ -237,6 +237,18 @@ def resolve_principal(req=None) -> tuple[Principal | None, tuple[str, int] | Non
             g.authenticated_principal = test_principal
             return test_principal, None
 
+    # 2b. Local dev bypass when AUTH_ENABLED=false (never active during TESTING)
+    if not current_app.config.get("TESTING") and not is_auth_enabled():
+        dev_principal = Principal(
+            user_id="local-dev",
+            auth_mode="local_dev",
+            is_authenticated=True,
+            email="local@doculens.dev",
+            name="Local Developer",
+        )
+        g.authenticated_principal = dev_principal
+        return dev_principal, None
+
     # 3. Provider dispatch via AUTH_MODE feature flag
     if get_auth_mode() == "firebase":
         principal, err = _verify_bearer_with_firebase(req)
@@ -277,6 +289,9 @@ def enforce_csrf_and_origin(principal: Principal | None, req=None) -> tuple[str,
     if principal is None or not principal.is_authenticated:
         return ("Authentication required.", 401)
 
+    if principal.auth_mode == "local_dev" and not is_auth_enabled():
+        return None
+
     if principal.auth_mode == "firebase_google":
         origin = (req.headers.get("Origin") or "").strip()
         referer = (req.headers.get("Referer") or "").strip()
@@ -302,6 +317,9 @@ def authorize_job_access(principal: Principal | None, job: dict | None) -> tuple
     """
     if principal is None or not principal.is_authenticated:
         return ("Authentication required.", 401)
+
+    if principal.auth_mode == "local_dev" and not is_auth_enabled():
+        return None
     if job is None:
         return ("Processing job not found.", 404)
     if job.get("owner_id") != principal.user_id:
