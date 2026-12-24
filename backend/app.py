@@ -12,7 +12,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 from flask import Flask, Response, jsonify, request, send_file, send_from_directory
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 
@@ -38,7 +38,7 @@ from auth_boundary import (  # noqa: E402
 )
 from db import DatabaseError  # noqa: E402
 from detection import detect_corners  # noqa: E402
-from dip_engine import process_scan  # noqa: E402
+from dip_engine import _engine, process_scan  # noqa: E402
 from job_manager import JobManager  # noqa: E402
 from pipeline_runner import (  # noqa: E402
     build_initial_stages,
@@ -433,7 +433,7 @@ def api_samples():
         return jsonify({"error": auth_err[0]}), auth_err[1]
     if not SAMPLES_DIR.exists():
         return jsonify({"samples": []})
-    preferred = ["doc_0.jpg", "doc_1.jpg", "doc_2.jpg", "doc_5.jpg", "doc_10.jpg", "doc_12.jpg"]
+    preferred = ["doc_2.jpg", "doc_4.jpg", "doc_5.jpg", "doc_10.jpg", "doc_12.jpg"]
     available = [name for name in preferred if (SAMPLES_DIR / name).is_file()]
     if not available:
         available = sorted(p.name for p in SAMPLES_DIR.glob("*.jpg"))[:6]
@@ -832,6 +832,42 @@ def api_job_stage_image(job_id: str, stage_id: str):
     return send_file(str(path), mimetype="image/png")
 
 
+@app.route("/api/jobs/<job_id>/ocr", methods=["GET"])
+def api_job_ocr(job_id: str):
+    """Extracts OCR text from the completed enhanced document image."""
+    principal, auth_err = resolve_principal(request)
+    if auth_err:
+        return jsonify({"error": auth_err[0]}), auth_err[1]
+
+    if not job_manager.validate_job_id(job_id):
+        return jsonify({"error": "Invalid job identifier."}), 400
+
+    job = job_manager.get_job_with_owner(job_id)
+    deny = authorize_job_access(principal, job)
+    if deny:
+        return jsonify({"error": deny[0]}), deny[1]
+
+    if job["status"] != "completed":
+        return jsonify({"error": "Job has not completed processing yet."}), 409
+
+    final_path = job_manager.resolve_stage_file(job_id, "final")
+    if final_path is None:
+        return jsonify({"error": "Final enhanced image is unavailable."}), 404
+
+    enhanced = cv2.imread(str(final_path), cv2.IMREAD_UNCHANGED)
+    if enhanced is None:
+        return jsonify({"error": "Could not load final enhanced image."}), 500
+
+    text = _engine.extract_ocr_text(enhanced)
+    words = text.split() if text else []
+    return jsonify({
+        "job_id": job_id,
+        "text": text,
+        "word_count": len(words),
+        "char_count": len(text),
+    })
+
+
 @app.route("/api/jobs/<job_id>/download", methods=["GET"])
 def api_job_download(job_id: str):
     """Downloads the actual final processed output as PNG, JPG, or PDF."""
@@ -875,15 +911,9 @@ def api_job_download(job_id: str):
                 return jsonify({"error": "Could not load final enhanced image."}), 500
 
             if fmt == "pdf":
-                rgb = cv2.cvtColor(enhanced, cv2.COLOR_BGR2RGB) if len(enhanced.shape) == 3 else enhanced
-                pil_img = Image.fromarray(rgb)
-                if pil_img.mode != "RGB":
-                    pil_img = pil_img.convert("RGB")
-                pdf_buf = io.BytesIO()
-                pil_img.save(pdf_buf, format="PDF", resolution=150.0)
-                pdf_buf.seek(0)
+                pdf_bytes = _engine.export_searchable_pdf(enhanced)
                 return send_file(
-                    pdf_buf,
+                    io.BytesIO(pdf_bytes),
                     mimetype="application/pdf",
                     as_attachment=True,
                     download_name=f"{base_stem}_{preset}.pdf",
@@ -927,15 +957,9 @@ def api_job_download(job_id: str):
         return jsonify({"error": "Could not load final enhanced image."}), 500
 
     if fmt == "pdf":
-        rgb = cv2.cvtColor(enhanced, cv2.COLOR_BGR2RGB) if len(enhanced.shape) == 3 else enhanced
-        pil_img = Image.fromarray(rgb)
-        if pil_img.mode != "RGB":
-            pil_img = pil_img.convert("RGB")
-        pdf_buf = io.BytesIO()
-        pil_img.save(pdf_buf, format="PDF", resolution=150.0)
-        pdf_buf.seek(0)
+        pdf_bytes = _engine.export_searchable_pdf(enhanced)
         return send_file(
-            pdf_buf,
+            io.BytesIO(pdf_bytes),
             mimetype="application/pdf",
             as_attachment=True,
             download_name=f"{base_stem}_{preset}.pdf",

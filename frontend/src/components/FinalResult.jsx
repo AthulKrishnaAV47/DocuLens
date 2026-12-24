@@ -1,9 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  Check,
   CheckCircle2,
   Columns2,
+  Copy,
   Eye,
+  FileText,
   Image as ImageIcon,
+  Loader2,
   Maximize2,
   RotateCw,
   SlidersHorizontal,
@@ -11,6 +15,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { useAuthenticatedImage } from "../hooks/useAuthenticatedImage.js";
+import { extractJobOcr } from "../services/api.js";
 import ImageComparison, { FullViewInspector } from "./ImageComparison.jsx";
 import DownloadButton from "./DownloadButton.jsx";
 
@@ -68,15 +73,62 @@ function FinalResult({
   const [naturalSize, setNaturalSize] = useState(null);
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
   const [fullViewOpen, setFullViewOpen] = useState(false);
+  const [ocrState, setOcrState] = useState({ loading: false, open: false, text: "", words: 0, error: null });
+  const [ocrCopied, setOcrCopied] = useState(false);
   const singleImgRef = useRef(null);
   const stageRef = useRef(null);
+
+  useEffect(() => {
+    setOcrState({ loading: false, open: false, text: "", words: 0, error: null });
+    setOcrCopied(false);
+  }, [job?.job_id, job?.run_version]);
+
+  const handleExtractOcr = async () => {
+    if (!job?.job_id || ocrState.loading) return;
+    setOcrState((prev) => ({ ...prev, loading: true, open: true, error: null }));
+    try {
+      const data = await extractJobOcr(job.job_id);
+      setOcrState({
+        loading: false,
+        open: true,
+        text: data.text || "",
+        words: data.word_count || 0,
+        error: null,
+      });
+    } catch (err) {
+      setOcrState({
+        loading: false,
+        open: true,
+        text: "",
+        words: 0,
+        error: err?.message || "Could not extract text.",
+      });
+    }
+  };
+
+  const handleCopyOcr = async () => {
+    if (!ocrState.text) return;
+    try {
+      await navigator.clipboard.writeText(ocrState.text);
+      setOcrCopied(true);
+      setTimeout(() => setOcrCopied(false), 1800);
+    } catch {
+      // Ignore clipboard errors
+    }
+  };
 
   const { url: resolvedFinalUrl } = useAuthenticatedImage(
     job,
     "final",
     job ? `${job.run_version}` : ""
   );
+  const { url: resolvedWarpedUrl } = useAuthenticatedImage(
+    job,
+    job?.cropped ? "warped" : null,
+    job ? `${job.run_version}` : ""
+  );
   const finalUrl = resolvedFinalUrl || "";
+  const compareBeforeUrl = (job?.cropped && resolvedWarpedUrl) ? resolvedWarpedUrl : originalUrl;
 
   // Observe available viewport dimensions so 90°/270° rotations recalculate exact fit scale
   useEffect(() => {
@@ -209,6 +261,21 @@ function FinalResult({
           <button
             type="button"
             className="btn btn-secondary btn-sm"
+            disabled={isProcessing || ocrState.loading}
+            onClick={handleExtractOcr}
+            title="Extract readable text via Tesseract OCR"
+          >
+            {ocrState.loading ? (
+              <Loader2 size={14} className="spin" />
+            ) : (
+              <FileText size={14} />
+            )}
+            <span>{ocrState.loading ? "Extracting…" : "Extract Text (OCR)"}</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
             onClick={onOpenAdvancedEdit}
           >
             <SlidersHorizontal size={14} />
@@ -253,7 +320,7 @@ function FinalResult({
                 size={13}
                 style={{ display: "inline", marginRight: 5, verticalAlign: "-2px" }}
               />
-              Compare (Side by Side)
+              Compare (Slider)
             </button>
           </div>
 
@@ -370,11 +437,11 @@ function FinalResult({
           <div className="result-compare-body">
             <ImageComparison
               key={viewMode}
-              beforeUrl={originalUrl}
+              beforeUrl={compareBeforeUrl}
               afterUrl={finalUrl}
-              beforeLabel="Original"
-              afterLabel={outputLabel}
-              beforeDimensions={origDims}
+              beforeLabel="Before"
+              afterLabel="After"
+              beforeDimensions={job?.cropped && dims ? dims : origDims}
               afterDimensions={dims}
               alignmentNote={originalPresetNote}
             />
@@ -431,6 +498,80 @@ function FinalResult({
           </div>
         </div>
       </section>
+
+      {ocrState.open && (
+        <section
+          className="card"
+          style={{ marginTop: 14, padding: 16 }}
+          aria-label="Extracted OCR text"
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              marginBottom: 10,
+              gap: 8,
+              flexWrap: "wrap",
+            }}
+          >
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+              <FileText size={16} />
+              <strong>Extracted Text (OCR)</strong>
+              {!ocrState.loading && !ocrState.error && (
+                <span className="badge text-mono">{ocrState.words} words</span>
+              )}
+            </div>
+            <div style={{ display: "inline-flex", gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={!ocrState.text}
+                onClick={handleCopyOcr}
+              >
+                {ocrCopied ? <Check size={13} /> : <Copy size={13} />}
+                <span>{ocrCopied ? "Copied" : "Copy Text"}</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setOcrState((prev) => ({ ...prev, open: false }))}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+
+          {ocrState.loading ? (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, padding: 12 }}>
+              <Loader2 size={16} className="spin" />
+              <span>Running Tesseract OCR…</span>
+            </div>
+          ) : ocrState.error ? (
+            <div style={{ color: "var(--color-error, #dc2626)", fontSize: 13 }}>
+              {ocrState.error}
+            </div>
+          ) : (
+            <textarea
+              readOnly
+              value={ocrState.text || "No readable text detected in this document."}
+              rows={7}
+              style={{
+                width: "100%",
+                padding: 10,
+                borderRadius: 8,
+                border: "1px solid var(--border-subtle, #e2e8f0)",
+                fontFamily: "var(--font-mono, monospace)",
+                fontSize: 12.5,
+                lineHeight: 1.5,
+                resize: "vertical",
+                background: "var(--bg-subtle, #f8fafc)",
+                color: "inherit",
+              }}
+            />
+          )}
+        </section>
+      )}
 
       <FullViewInspector
         open={fullViewOpen}

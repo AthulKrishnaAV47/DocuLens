@@ -1,13 +1,31 @@
+from __future__ import annotations
+
+import io
 import cv2
 import numpy as np
+from PIL import Image
+import pytesseract
+
+# Assumes detection module functions from the detection pipeline
 from detection import _draw_detected_contour, detect_corners, warp_from_corners
 
 
 class DocuLensEngine:
-    """Classical CPU-based document enhancement and quality diagnostic engine."""
+    """
+    Classical CPU-only document enhancement and quality diagnostic engine.
+    Designed for reliable, halo-free enhancement across white paper, colored forms,
+    shadowed receipts, and low-contrast phone captures.
+    """
 
     def analyze_quality(self, image: np.ndarray) -> dict:
         """Evaluates sharpness, contrast, and specular glare for UI warnings."""
+        if image is None or image.size == 0:
+            return {
+                "flags": {"sharpness": "Red", "contrast": "Red", "glare": "Red"},
+                "raw": {"laplacian_var": 0.0, "std_dev": 0.0, "glare_ratio": 0.0},
+                "advice": "Empty or invalid image provided.",
+            }
+
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image
 
         lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
@@ -16,7 +34,7 @@ class DocuLensEngine:
         std_dev = float(np.std(gray))
         contrast = "Green" if std_dev >= 55 else ("Yellow" if std_dev >= 35 else "Red")
 
-        glare_ratio = float(np.sum(gray >= 245)) / gray.size
+        glare_ratio = float(np.sum(gray >= 245)) / float(gray.size)
         glare = "Green" if glare_ratio <= 0.05 else ("Yellow" if glare_ratio <= 0.15 else "Red")
 
         advice_parts = []
@@ -38,116 +56,234 @@ class DocuLensEngine:
             "advice": advice,
         }
 
-    def _estimate_background(self, channel_or_img: np.ndarray) -> np.ndarray:
+    def _estimate_illumination_field(self, img: np.ndarray) -> np.ndarray:
         """
-        Estimates the smooth illumination / paper background field at a fixed
-        working scale so behavior is consistent across 640px and 4000px images.
+        Estimates the smooth 2D illumination surface at a fixed 300px working scale
+        so shadow removal behaves consistently across all image resolutions.
         """
-        h, w = channel_or_img.shape[:2]
-        work_max = 240.0
+        h, w = img.shape[:2]
+        work_max = 300.0
         scale = max(h, w) / work_max
         if scale > 1.0:
             sw = max(1, int(round(w / scale)))
             sh = max(1, int(round(h / scale)))
-            small = cv2.resize(channel_or_img, (sw, sh), interpolation=cv2.INTER_AREA)
+            small = cv2.resize(img, (sw, sh), interpolation=cv2.INTER_AREA)
         else:
-            small = channel_or_img
+            small = img
 
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
-        closed = cv2.morphologyEx(small, cv2.MORPH_CLOSE, kernel)
-        bg_small = cv2.GaussianBlur(closed, (0, 0), sigmaX=14.0, sigmaY=14.0)
+        k_small = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+        k_large = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19))
+        closed = cv2.morphologyEx(small, cv2.MORPH_CLOSE, k_small)
+        closed = cv2.morphologyEx(closed, cv2.MORPH_CLOSE, k_large)
+        bg_small = cv2.GaussianBlur(closed, (0, 0), sigmaX=15.0, sigmaY=15.0)
 
         if scale > 1.0:
-            return cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_LINEAR)
+            return cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_CUBIC)
         return bg_small
 
     def _remove_shadows(self, gray: np.ndarray) -> np.ndarray:
-        """
-        Division-based illumination normalization: removes shadows and uneven
-        lighting while preserving ink density and avoiding text halos.
-        """
-        bg = self._estimate_background(gray).astype(np.float32)
-        norm = (gray.astype(np.float32) / np.maximum(bg, 15.0)) * 255.0
+        """Division-based illumination normalization for shadow-free grayscale scans."""
+        bg = self._estimate_illumination_field(gray).astype(np.float32)
+        norm = (gray.astype(np.float32) / np.maximum(bg, 18.0)) * 255.0
         return np.clip(norm, 0, 255).astype(np.uint8)
+
+    def _edge_sharpen(self, l_channel: np.ndarray, amount: float = 0.35) -> np.ndarray:
+        """Sharpens real text/line edges without amplifying flat-paper grain."""
+        l_f = l_channel.astype(np.float32)
+        blurred = cv2.GaussianBlur(l_f, (0, 0), sigmaX=1.0)
+        detail = l_f - blurred
+
+        gx = cv2.Sobel(l_f, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(l_f, cv2.CV_32F, 0, 1, ksize=3)
+        grad = cv2.magnitude(gx, gy)
+        edge_mask = np.clip((grad - 6.0) / 28.0, 0.0, 1.0)
+
+        return np.clip(l_f + amount * edge_mask * detail, 0, 255).astype(np.uint8)
 
     def apply_color_scan(self, bgr_image: np.ndarray, return_steps: bool = False):
         """
-        Preset 1 (Default): Clean, halo-free illumination-normalized color scan.
-        Neutralizes shadows and lighting casts to smooth neutral white paper
-        while keeping text crisp and colored logos/ink rich and natural.
+        Preset 1 (Default): Clean, natural document color scan.
+        - Normalizes uneven lighting primarily via luminance division (preserving
+          colored paper, stamps, and ink hues) with gentle 35% white-balance
+        - Applies mild CLAHE (clipLimit=1.5) for local contrast in shadowed areas
+        - Deepens ink cleanly without black-hat halos or paper-crease artifacts
+        - Applies edge-masked sharpening so small text stays crisp
         """
         if len(bgr_image.shape) == 2:
             return self.apply_bw_crisp(bgr_image, return_steps=return_steps)
 
-        # 1. Estimate smooth per-channel illumination field for paper white-balance
-        bg_bgr = self._estimate_background(bgr_image).astype(np.float32)
-        bg_floor = np.percentile(bg_bgr, 15, axis=(0, 1)) * 0.65
-        bg_safe = np.maximum(bg_bgr, np.maximum(bg_floor, 25.0))
+        # 1. Illumination normalization: 65% luminance-preserving + 35% white-balance
+        bg_bgr = self._estimate_illumination_field(bgr_image).astype(np.float32)
+        bg_floor = np.percentile(bg_bgr, 12, axis=(0, 1)) * 0.65
+        bg_safe = np.maximum(bg_bgr, np.maximum(bg_floor, 24.0))
 
         bgr_f32 = bgr_image.astype(np.float32)
-        wb_norm = np.clip((bgr_f32 / bg_safe) * 250.0, 0, 255)
+        wb_norm = np.clip((bgr_f32 / bg_safe) * 248.0, 0, 255)
+        luma_bg = np.mean(bg_safe, axis=2, keepdims=True)
+        luma_norm = np.clip((bgr_f32 / np.maximum(luma_bg, 24.0)) * 248.0, 0, 255)
 
-        # Blend 70% white-balanced division + 30% luminance-only division to preserve ink hues
-        gray_bg = np.mean(bg_safe, axis=2, keepdims=True)
-        luma_norm = np.clip((bgr_f32 / np.maximum(gray_bg, 25.0)) * 250.0, 0, 255)
-        balanced = np.clip(0.70 * wb_norm + 0.30 * luma_norm, 0, 255).astype(np.uint8)
+        normalized = np.clip(0.35 * wb_norm + 0.65 * luma_norm, 0, 255).astype(np.uint8)
 
-        # 2. Edge-preserving smoothing to eliminate paper grain and JPEG ringing
-        denoised = cv2.bilateralFilter(balanced, d=7, sigmaColor=24, sigmaSpace=24)
-
-        # 3. Clean paper-white soft-knee + gentle ink deepening in Lab (no haloing)
-        lab = cv2.cvtColor(denoised, cv2.COLOR_BGR2LAB)
+        # 2. Mild CLAHE on Lab L channel + clean tone curve
+        lab = cv2.cvtColor(normalized, cv2.COLOR_BGR2LAB)
         l, a, b = cv2.split(lab)
 
-        l_f = l.astype(np.float32)
-        # Soft-knee white-point: lift near-white paper (L >= 210) smoothly toward 255
-        white_ref = max(float(np.percentile(l_f, 90.0)), 215.0)
-        l_norm = np.clip(l_f / white_ref, 0.0, 1.0)
-        # Gentle S-shaped ink contrast without crushing paper noise
-        l_toned = np.where(
-            l_norm < 0.82,
-            np.power(l_norm / 0.82, 1.15) * 0.82,
-            0.82 + (l_norm - 0.82) * (0.18 / 0.18),
-        )
-        # Smoothly push top 12% paper luminance to pure white
-        paper_mask = np.clip((l_norm - 0.84) / 0.16, 0.0, 1.0)
-        l_final = np.clip((l_toned * (1.0 - 0.35 * paper_mask) + 0.35 * paper_mask) * 255.0, 0, 255).astype(np.uint8)
+        clahe = cv2.createCLAHE(clipLimit=1.5, tileGridSize=(8, 8))
+        l_eq = clahe.apply(l)
+        l_blend = cv2.addWeighted(l, 0.55, l_eq, 0.45, 0)
 
-        # Gently neutralize residual color cast in bright paper pixels only
-        chroma_keep = 1.0 - 0.65 * paper_mask
-        a_clean = np.clip(128.0 + (a.astype(np.float32) - 128.0) * chroma_keep, 0, 255).astype(np.uint8)
-        b_clean = np.clip(128.0 + (b.astype(np.float32) - 128.0) * chroma_keep, 0, 255).astype(np.uint8)
+        l_f = l_blend.astype(np.float32)
+        black_pt = float(np.percentile(l_f, 1.0))
+        white_pt = max(float(np.percentile(l_f, 94.0)), black_pt + 30.0)
+        l_rel = np.clip((l_f - black_pt * 0.6) / (white_pt - black_pt * 0.6), 0.0, 1.0)
 
-        final_bgr = cv2.cvtColor(cv2.merge([l_final, a_clean, b_clean]), cv2.COLOR_LAB2BGR)
+        # Subtle S-curve: crisp dark text, clean bright paper
+        l_curved = np.where(l_rel < 0.85, np.power(l_rel / 0.85, 1.15) * 0.85, l_rel)
+        l_u8 = np.clip(l_curved * 255.0, 0, 255).astype(np.uint8)
+        l_sharp = self._edge_sharpen(l_u8, amount=0.35)
+
+        final_bgr = cv2.cvtColor(cv2.merge([l_sharp, a, b]), cv2.COLOR_LAB2BGR)
         if return_steps:
-            return final_bgr, {"illumination_normalized": balanced}
+            return final_bgr, {"illumination_normalized": normalized}
         return final_bgr
 
     def apply_bw_crisp(self, image: np.ndarray, return_steps: bool = False):
         """
-        Preset 2: Illumination-normalized Sauvola adaptive B&W scan.
-        Produces razor-sharp text with clean white margins and intact thin strokes.
+        Preset 2: Multi-scale Sauvola B&W document scan.
+        Produces crisp, printer-ready black-and-white text while preserving thin
+        strokes and keeping margins spotless white.
         """
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image
         norm = self._remove_shadows(gray)
-        smooth = cv2.bilateralFilter(norm, d=5, sigmaColor=20, sigmaSpace=20)
+        smooth = cv2.bilateralFilter(norm, d=5, sigmaColor=16, sigmaSpace=16)
 
-        # Vectorized Sauvola local adaptive thresholding
         h, w = smooth.shape
-        win = max(21, (min(h, w) // 24) | 1)
         img_f = smooth.astype(np.float32)
 
-        mean = cv2.boxFilter(img_f, -1, (win, win), borderType=cv2.BORDER_REPLICATE)
-        sq_mean = cv2.boxFilter(img_f * img_f, -1, (win, win), borderType=cv2.BORDER_REPLICATE)
-        std = np.sqrt(np.maximum(sq_mean - mean * mean, 0.0))
+        win_med = max(21, (min(h, w) // 26) | 1)
+        win_lg = max(41, (min(h, w) // 10) | 1)
 
-        # Sauvola threshold with low-variance blank-paper guard
-        sauvola_t = mean * (1.0 + 0.18 * (std / 128.0 - 1.0))
-        is_text = (img_f < sauvola_t) & ((std > 6.0) | (img_f < 145.0))
+        def _sauvola(win: int, k: float) -> tuple[np.ndarray, np.ndarray]:
+            m = cv2.boxFilter(img_f, -1, (win, win), borderType=cv2.BORDER_REPLICATE)
+            sq = cv2.boxFilter(img_f * img_f, -1, (win, win), borderType=cv2.BORDER_REPLICATE)
+            s = np.sqrt(np.maximum(sq - m * m, 0.0))
+            return m * (1.0 + k * (s / 128.0 - 1.0)), s
+
+        t_med, std_med = _sauvola(win_med, 0.16)
+        t_lg, _ = _sauvola(win_lg, 0.14)
+        thresh = np.maximum(t_med, t_lg * 0.96)
+
+        is_text = (img_f < thresh) & ((std_med > 5.0) | (img_f < 140.0))
         bw = np.where(is_text, np.uint8(0), np.uint8(255))
+
+        # Remove isolated 1-2px dust speckles without eroding thin strokes
+        inv = 255 - bw
+        num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(inv, connectivity=8)
+        if num_labels > 1:
+            areas = stats[:, cv2.CC_STAT_AREA]
+            tiny = np.where((areas <= 2) & (np.arange(num_labels) > 0))[0]
+            if tiny.size > 0:
+                bw[np.isin(labels, tiny)] = 255
+
         if return_steps:
             return bw, {"shadow_removed": norm}
         return bw
+
+    def _ocr_score(self, gray: np.ndarray) -> float:
+        """Computes sum of word confidences for an orientation candidate."""
+        try:
+            data = pytesseract.image_to_data(
+                gray, config="--oem 3 --psm 6", output_type=pytesseract.Output.DICT
+            )
+            confs = [
+                float(c) for c, txt in zip(data.get("conf", []), data.get("text", []))
+                if str(txt).strip() and float(c) > 25.0
+            ]
+            return float(sum(confs))
+        except Exception:
+            return 0.0
+
+    def detect_and_fix_orientation(self, image: np.ndarray) -> tuple[np.ndarray, int]:
+        """
+        Uses Tesseract OSD to detect 90/180/270 degree text orientation, and
+        verifies against 0-degree OCR confidence so upright documents are never flipped.
+        Returns: (oriented_image, rotation_degrees_applied)
+        """
+        try:
+            rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB) if len(image.shape) == 3 else image
+            osd = pytesseract.image_to_osd(rgb, output_type=pytesseract.Output.DICT)
+            angle = int(osd.get("rotate", 0) or 0)
+            conf = float(osd.get("orientation_conf", 0.0) or 0.0)
+            if conf >= 5.0 and angle in (90, 180, 270):
+                rot_map = {
+                    90: cv2.ROTATE_90_CLOCKWISE,
+                    180: cv2.ROTATE_180,
+                    270: cv2.ROTATE_90_COUNTERCLOCKWISE,
+                }
+                rotated = cv2.rotate(image, rot_map[angle])
+                g_orig = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image
+                g_rot = cv2.cvtColor(rotated, cv2.COLOR_BGR2GRAY) if len(rotated.shape) == 3 else rotated
+                if self._ocr_score(g_rot) > self._ocr_score(g_orig) * 1.15:
+                    return rotated, angle
+        except Exception:
+            pass
+        return image, 0
+
+    def extract_ocr_text(self, image: np.ndarray) -> str:
+        """
+        Extracts clean, readable text using resolution upscaling, shadow/watermark
+        cleanup, and confidence-filtered line reconstruction via Tesseract.
+        """
+        try:
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image
+            h, w = gray.shape[:2]
+            if max(h, w) < 1200:
+                scale = min(2.5, 1400.0 / max(h, w, 1))
+                gray = cv2.resize(
+                    gray,
+                    (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+                    interpolation=cv2.INTER_CUBIC,
+                )
+
+            norm = self._remove_shadows(gray)
+            data = pytesseract.image_to_data(
+                norm, config="--oem 3 --psm 6", output_type=pytesseract.Output.DICT
+            )
+            lines: dict[tuple, list[str]] = {}
+            for blk, par, ln, txt, conf in zip(
+                data.get("block_num", []),
+                data.get("par_num", []),
+                data.get("line_num", []),
+                data.get("text", []),
+                data.get("conf", []),
+            ):
+                word = str(txt).strip()
+                if not word or float(conf) < 55.0:
+                    continue
+                key = (blk, par, ln)
+                lines.setdefault(key, []).append(word)
+
+            rendered = [" ".join(words) for words in lines.values() if words]
+            return "\n".join(rendered).strip()
+        except Exception:
+            return ""
+
+    def export_searchable_pdf(self, image: np.ndarray) -> bytes:
+        """
+        Generates a searchable PDF with an embedded OCR text layer via Tesseract,
+        falling back to a standard raster PDF if OCR fails.
+        """
+        rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB) if len(image.shape) == 3 else image
+        pil_img = Image.fromarray(rgb)
+        try:
+            pdf_bytes = pytesseract.image_to_pdf_or_hocr(pil_img, extension="pdf")
+            if pdf_bytes:
+                return bytes(pdf_bytes)
+        except Exception:
+            pass
+        buf = io.BytesIO()
+        pil_img.convert("RGB").save(buf, format="PDF", resolution=150.0)
+        return buf.getvalue()
 
     def enhance(self, image: np.ndarray, preset: str = "color_scan", return_steps: bool = False):
         """
@@ -167,7 +303,7 @@ _engine = DocuLensEngine()
 
 def process_scan(
     image: np.ndarray,
-    corners: list | None = None,
+    corners: list | np.ndarray | None = None,
     preset: str = "color_scan",
     crop: bool = True,
     return_steps: bool = False,

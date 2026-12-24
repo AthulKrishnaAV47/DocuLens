@@ -295,6 +295,9 @@ def _run_pipeline_worker(job_manager, job_id: str, preset: str, crop: bool, corn
             )
 
         # Stages 7 & 8: produced together by ONE DocuLensEngine.enhance() call.
+        # Auto-orient upside-down or sideways documents via Tesseract OSD before enhancing.
+        target, _rot_deg = _engine.detect_and_fix_orientation(target)
+
         active_stage = "illumination_cleanup"
         job_manager.update_stage(
             job_id, "illumination_cleanup", status="running", current_stage="illumination_cleanup"

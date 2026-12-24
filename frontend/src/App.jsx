@@ -428,6 +428,29 @@ export default function App() {
       setAuthServiceUnavailable(Boolean(session.serviceUnavailable));
 
       if (!session.authenticated || !session.user) {
+        try {
+          const health = await checkHealth();
+          if (mounted && health?.auth_enabled === false) {
+            setAuthUser({
+              sub: "local-dev",
+              email: "local@doculens.dev",
+              name: "Local Developer",
+            });
+            setAuthError(null);
+            setAuthState("authenticated");
+            if (
+              window.location.hash.startsWith("#/login") ||
+              !window.location.hash
+            ) {
+              window.location.hash = "#/dashboard";
+            }
+            await loadAuthenticatedData();
+            return;
+          }
+        } catch {
+          // Backend unreachable; fall through to unauthenticated state
+        }
+        if (!mounted) return;
         clearUserWorkspaceState();
         setAuthUser(null);
         setAuthState("unauthenticated");
