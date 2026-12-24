@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import io
 import cv2
 import numpy as np
+from PIL import Image
+import pytesseract
 
 # Assumes detection module functions from the detection pipeline
 from detection import _draw_detected_contour, detect_corners, warp_from_corners
@@ -185,6 +188,102 @@ class DocuLensEngine:
         if return_steps:
             return bw, {"shadow_removed": norm}
         return bw
+
+    def _ocr_score(self, gray: np.ndarray) -> float:
+        """Computes sum of word confidences for an orientation candidate."""
+        try:
+            data = pytesseract.image_to_data(
+                gray, config="--oem 3 --psm 6", output_type=pytesseract.Output.DICT
+            )
+            confs = [
+                float(c) for c, txt in zip(data.get("conf", []), data.get("text", []))
+                if str(txt).strip() and float(c) > 25.0
+            ]
+            return float(sum(confs))
+        except Exception:
+            return 0.0
+
+    def detect_and_fix_orientation(self, image: np.ndarray) -> tuple[np.ndarray, int]:
+        """
+        Uses Tesseract OSD to detect 90/180/270 degree text orientation, and
+        verifies against 0-degree OCR confidence so upright documents are never flipped.
+        Returns: (oriented_image, rotation_degrees_applied)
+        """
+        try:
+            rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB) if len(image.shape) == 3 else image
+            osd = pytesseract.image_to_osd(rgb, output_type=pytesseract.Output.DICT)
+            angle = int(osd.get("rotate", 0) or 0)
+            conf = float(osd.get("orientation_conf", 0.0) or 0.0)
+            if conf >= 5.0 and angle in (90, 180, 270):
+                rot_map = {
+                    90: cv2.ROTATE_90_CLOCKWISE,
+                    180: cv2.ROTATE_180,
+                    270: cv2.ROTATE_90_COUNTERCLOCKWISE,
+                }
+                rotated = cv2.rotate(image, rot_map[angle])
+                g_orig = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image
+                g_rot = cv2.cvtColor(rotated, cv2.COLOR_BGR2GRAY) if len(rotated.shape) == 3 else rotated
+                if self._ocr_score(g_rot) > self._ocr_score(g_orig) * 1.15:
+                    return rotated, angle
+        except Exception:
+            pass
+        return image, 0
+
+    def extract_ocr_text(self, image: np.ndarray) -> str:
+        """
+        Extracts clean, readable text using resolution upscaling, shadow/watermark
+        cleanup, and confidence-filtered line reconstruction via Tesseract.
+        """
+        try:
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image
+            h, w = gray.shape[:2]
+            if max(h, w) < 1200:
+                scale = min(2.5, 1400.0 / max(h, w, 1))
+                gray = cv2.resize(
+                    gray,
+                    (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+                    interpolation=cv2.INTER_CUBIC,
+                )
+
+            norm = self._remove_shadows(gray)
+            data = pytesseract.image_to_data(
+                norm, config="--oem 3 --psm 6", output_type=pytesseract.Output.DICT
+            )
+            lines: dict[tuple, list[str]] = {}
+            for blk, par, ln, txt, conf in zip(
+                data.get("block_num", []),
+                data.get("par_num", []),
+                data.get("line_num", []),
+                data.get("text", []),
+                data.get("conf", []),
+            ):
+                word = str(txt).strip()
+                if not word or float(conf) < 55.0:
+                    continue
+                key = (blk, par, ln)
+                lines.setdefault(key, []).append(word)
+
+            rendered = [" ".join(words) for words in lines.values() if words]
+            return "\n".join(rendered).strip()
+        except Exception:
+            return ""
+
+    def export_searchable_pdf(self, image: np.ndarray) -> bytes:
+        """
+        Generates a searchable PDF with an embedded OCR text layer via Tesseract,
+        falling back to a standard raster PDF if OCR fails.
+        """
+        rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB) if len(image.shape) == 3 else image
+        pil_img = Image.fromarray(rgb)
+        try:
+            pdf_bytes = pytesseract.image_to_pdf_or_hocr(pil_img, extension="pdf")
+            if pdf_bytes:
+                return bytes(pdf_bytes)
+        except Exception:
+            pass
+        buf = io.BytesIO()
+        pil_img.convert("RGB").save(buf, format="PDF", resolution=150.0)
+        return buf.getvalue()
 
     def enhance(self, image: np.ndarray, preset: str = "color_scan", return_steps: bool = False):
         """
