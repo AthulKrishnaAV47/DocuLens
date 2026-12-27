@@ -842,23 +842,43 @@ def api_job_ocr(job_id: str):
     if not job_manager.validate_job_id(job_id):
         return jsonify({"error": "Invalid job identifier."}), 400
 
-    job = job_manager.get_job_with_owner(job_id)
-    deny = authorize_job_access(principal, job)
-    if deny:
-        return jsonify({"error": deny[0]}), deny[1]
+    if _get_db_backend_mode() == "firestore":
+        job = _get_firestore_store().get_job(principal.user_id, job_id)
+        if not job or job.get("status") == "deleting":
+            return jsonify({"error": "Processing job not found."}), 404
+        if job.get("status") != "completed":
+            return jsonify({"error": "Job has not completed processing yet."}), 409
+        final_obj = (job.get("storage_paths") or {}).get("final")
+        if not final_obj:
+            return jsonify({"error": "Final enhanced image is unavailable."}), 404
+        with tempfile.TemporaryDirectory() as tmp:
+            local_final = Path(tmp) / "final.png"
+            try:
+                _get_firebase_storage_adapter().download_to_path(final_obj, local_final)
+            except Exception:
+                return jsonify({"error": "Final enhanced image is unavailable."}), 404
+            enhanced = cv2.imread(str(local_final), cv2.IMREAD_UNCHANGED)
+            if enhanced is None:
+                return jsonify({"error": "Could not load final enhanced image."}), 500
+            text = _engine.extract_ocr_text(enhanced)
+    else:
+        job = job_manager.get_job_with_owner(job_id)
+        deny = authorize_job_access(principal, job)
+        if deny:
+            return jsonify({"error": deny[0]}), deny[1]
 
-    if job["status"] != "completed":
-        return jsonify({"error": "Job has not completed processing yet."}), 409
+        if job["status"] != "completed":
+            return jsonify({"error": "Job has not completed processing yet."}), 409
 
-    final_path = job_manager.resolve_stage_file(job_id, "final")
-    if final_path is None:
-        return jsonify({"error": "Final enhanced image is unavailable."}), 404
+        final_path = job_manager.resolve_stage_file(job_id, "final")
+        if final_path is None:
+            return jsonify({"error": "Final enhanced image is unavailable."}), 404
 
-    enhanced = cv2.imread(str(final_path), cv2.IMREAD_UNCHANGED)
-    if enhanced is None:
-        return jsonify({"error": "Could not load final enhanced image."}), 500
+        enhanced = cv2.imread(str(final_path), cv2.IMREAD_UNCHANGED)
+        if enhanced is None:
+            return jsonify({"error": "Could not load final enhanced image."}), 500
+        text = _engine.extract_ocr_text(enhanced)
 
-    text = _engine.extract_ocr_text(enhanced)
     words = text.split() if text else []
     return jsonify({
         "job_id": job_id,
