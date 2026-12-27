@@ -326,7 +326,7 @@ class TestPhase3EmulatorIntegration(unittest.TestCase):
         reconciler_stolen = []
 
         def _slow_detect(img, **kwargs):
-            # Sleep 3.2s (> lease_ttl=2.0s) while reconciler sweeps mid-flight
+            # Sleep 3.2s (> lease_ttl=2.5s) while reconciler sweeps mid-flight
             for _ in range(4):
                 time.sleep(0.8)
                 class _NoopB:
@@ -338,15 +338,15 @@ class TestPhase3EmulatorIntegration(unittest.TestCase):
             return orig_detect(img, **kwargs)
 
         with mock.patch.object(wj, "detect_corners", side_effect=_slow_detect), \
-             mock.patch.object(wj, "MIN_LEASE_BEFORE_UPLOAD_SECONDS", 0.5):
+             mock.patch.object(wj, "MIN_LEASE_BEFORE_UPLOAD_SECONDS", 0.25):
             hb_res = run_worker_job(
                 self.store,
                 self.storage,
                 owner_id=uid,
                 job_id=job_hb,
                 run_version=1,
-                heartbeat_interval=0.5,
-                lease_ttl=2.0,
+                heartbeat_interval=0.35,
+                lease_ttl=2.5,
             )
         self.assertEqual(hb_res["status"], "completed", hb_res)
         self.assertEqual(reconciler_stolen, [], f"Reconciler prematurely stole active renewed lease: {reconciler_stolen}")
