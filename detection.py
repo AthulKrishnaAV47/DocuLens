@@ -12,11 +12,7 @@ def order_points(pts: np.ndarray | list) -> np.ndarray:
     pts = np.asarray(pts, dtype="float32").reshape(4, 2)
     center = pts.mean(axis=0)
     angles = np.arctan2(pts[:, 1] - center[1], pts[:, 0] - center[0])
-    
-    # Clockwise in image coordinates (y down)
     cw_order = pts[np.argsort(angles)]
-    
-    # Pick top-left as the point minimizing (x + y)
     tl_idx = int(np.argmin(cw_order.sum(axis=1)))
     return np.roll(cw_order, -tl_idx, axis=0).astype("float32")
 
@@ -125,6 +121,7 @@ def _grabcut_mask(bgr_small: np.ndarray, work_w: int, work_h: int) -> np.ndarray
     bgd_model = np.zeros((1, 65), np.float64)
     fgd_model = np.zeros((1, 65), np.float64)
     try:
+        cv2.setRNGSeed(1)
         cv2.grabCut(bgr_small, mask, rect, bgd_model, fgd_model, 2, cv2.GC_INIT_WITH_RECT)
     except cv2.error:
         return None
@@ -209,7 +206,9 @@ def _hough_quads_from_mask(mask: np.ndarray, img_area: float) -> list[tuple[np.n
 
     filled = np.zeros_like(mask)
     cv2.drawContours(filled, [largest], -1, 255, thickness=cv2.FILLED)
-    outline = cv2.Canny(filled, 50, 150)
+    # 1px black border ensures documents touching frame edges still yield boundary lines
+    padded_filled = cv2.copyMakeBorder(filled, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+    outline = cv2.Canny(padded_filled, 50, 150)
 
     raw_lines = cv2.HoughLinesP(
         outline,
@@ -225,6 +224,7 @@ def _hough_quads_from_mask(mask: np.ndarray, img_area: float) -> list[tuple[np.n
     parsed = []
     hist = np.zeros(18, dtype=np.float32)
     for x1, y1, x2, y2 in raw_lines.reshape(-1, 4):
+        x1, y1, x2, y2 = x1 - 1, y1 - 1, x2 - 1, y2 - 1
         dx, dy = float(x2 - x1), float(y2 - y1)
         length = float(np.hypot(dx, dy))
         if length < 1e-3:
@@ -288,31 +288,112 @@ def _hough_quads_from_mask(mask: np.ndarray, img_area: float) -> list[tuple[np.n
     return out
 
 
-def _score_quad(pts: np.ndarray, angle_score: float, grad_map: np.ndarray, lab_f32: np.ndarray) -> float:
-    """Scores a candidate quad by edge support, Lab boundary contrast, area, and geometry."""
+def _trim_dark_corner_slivers(
+    pts: np.ndarray,
+    l_ch: np.ndarray,
+    ink_mask: np.ndarray,
+) -> np.ndarray:
+    """
+    Shaves small dark desk slivers trapped inside a convex-hull quad along
+    curled corners/edges without cutting into interior text strokes.
+    """
+    h, w = l_ch.shape
+    mask_poly = np.zeros((h, w), dtype=np.uint8)
+    cv2.fillPoly(mask_poly, [pts.astype(np.int32)], 255)
+    inside_l = l_ch[mask_poly > 0]
+    if inside_l.size < 100:
+        return pts
+
+    paper_l = float(np.percentile(inside_l, 70))
+    refined = pts.copy()
+    centroid = refined.mean(axis=0)
+
+    for i in range(4):
+        p1 = refined[i]
+        p2 = refined[(i + 1) % 4]
+        # Skip edges hugging the camera frame boundary
+        if (
+            (p1[0] <= 4 and p2[0] <= 4)
+            or (p1[0] >= w - 5 and p2[0] >= w - 5)
+            or (p1[1] <= 4 and p2[1] <= 4)
+            or (p1[1] >= h - 5 and p2[1] >= h - 5)
+        ):
+            continue
+
+        vec = p2 - p1
+        elen = float(np.linalg.norm(vec))
+        if elen < 20.0:
+            continue
+        normal = np.array([-vec[1], vec[0]], dtype=np.float32) / elen
+        if np.dot(normal, centroid - 0.5 * (p1 + p2)) < 0:
+            normal = -normal
+
+        # Sample a thin strip 1..7px inside the edge
+        ts = np.linspace(0.05, 0.95, 24)[:, None]
+        seg = p1[None, :] * (1.0 - ts) + p2[None, :] * ts
+        best_shift = 0
+        for shift in (2, 4, 6, 8):
+            probe = seg + normal[None, :] * float(shift - 1)
+            px = np.clip(np.round(probe[:, 0]).astype(int), 0, w - 1)
+            py = np.clip(np.round(probe[:, 1]).astype(int), 0, h - 1)
+            dark_frac = float(np.mean(l_ch[py, px] < (paper_l - 38.0)))
+            ink_frac = float(np.mean(ink_mask[py, px] > 0))
+            # Only nudge inward if the strip is mostly dark desk and not text
+            if dark_frac > 0.35 and ink_frac < 0.12:
+                best_shift = shift
+            else:
+                break
+
+        if best_shift > 0:
+            refined[i] = np.clip(p1 + normal * float(best_shift), [0, 0], [w - 1, h - 1])
+            refined[(i + 1) % 4] = np.clip(p2 + normal * float(best_shift), [0, 0], [w - 1, h - 1])
+
+    return order_points(refined)
+
+
+def _score_quad(
+    pts: np.ndarray,
+    angle_score: float,
+    grad_map: np.ndarray,
+    lab_f32: np.ndarray,
+    ink_mask: np.ndarray | None = None,
+) -> float:
+    """
+    Scores a candidate quad by edge support, Lab boundary contrast, area,
+    geometry, ink-crossing penalty, and paper-continuity guard.
+    """
     h, w = grad_map.shape
     area_ratio = float(cv2.contourArea(pts)) / float(h * w)
     grad_dil = cv2.dilate(grad_map, np.ones((5, 5), np.uint8))
 
     edge_scores, contrast_scores = [], []
+    in_ring_lab, out_ring_lab = [], []
+    same_paper_edges = 0
+    ink_cut_paper_edges = 0
+    ink_hits, ink_total = 0, 0
     border_touch = 0
     centroid = pts.mean(axis=0)
 
     for i in range(4):
         p1, p2 = pts[i], pts[(i + 1) % 4]
-        if (
-            (p1[0] <= 3 and p2[0] <= 3)
-            or (p1[0] >= w - 4 and p2[0] >= w - 4)
-            or (p1[1] <= 3 and p2[1] <= 3)
-            or (p1[1] >= h - 4 and p2[1] >= h - 4)
-        ):
+        is_border_edge = (
+            (p1[0] <= 4 and p2[0] <= 4)
+            or (p1[0] >= w - 5 and p2[0] >= w - 5)
+            or (p1[1] <= 4 and p2[1] <= 4)
+            or (p1[1] >= h - 5 and p2[1] >= h - 5)
+        )
+        if is_border_edge:
             border_touch += 1
 
-        ts = np.linspace(0.08, 0.92, 24)[:, None]
+        ts = np.linspace(0.06, 0.94, 24)[:, None]
         seg = p1[None, :] * (1.0 - ts) + p2[None, :] * ts
         xs = np.clip(np.round(seg[:, 0]).astype(int), 0, w - 1)
         ys = np.clip(np.round(seg[:, 1]).astype(int), 0, h - 1)
-        edge_scores.append(float(np.mean(grad_dil[ys, xs])))
+        if is_border_edge:
+            # Frame-hugging edge has no Sobel gradient; grant neutral support if it's paper
+            edge_scores.append(0.55 if float(np.mean(lab_f32[ys, xs, 0])) > 140.0 else 0.10)
+        else:
+            edge_scores.append(float(np.mean(grad_dil[ys, xs])))
 
         vec = p2 - p1
         elen = float(np.linalg.norm(vec))
@@ -320,6 +401,22 @@ def _score_quad(pts: np.ndarray, angle_score: float, grad_map: np.ndarray, lab_f
             normal = np.array([-vec[1], vec[0]], dtype=np.float32) / elen
             if np.dot(normal, centroid - 0.5 * (p1 + p2)) < 0:
                 normal = -normal
+
+            # Ink-crossing check along non-border edges (2..6px inside)
+            edge_ink_frac = 0.0
+            if ink_mask is not None and not is_border_edge:
+                e_hits, e_tot = 0, 0
+                for d_in in (2.0, 4.0, 6.0):
+                    in_band = seg + normal[None, :] * d_in
+                    ix = np.clip(np.round(in_band[:, 0]).astype(int), 0, w - 1)
+                    iy = np.clip(np.round(in_band[:, 1]).astype(int), 0, h - 1)
+                    e_hits += int(np.sum(ink_mask[iy, ix] > 0))
+                    e_tot += len(ix)
+                ink_hits += e_hits
+                ink_total += e_tot
+                if e_tot > 0:
+                    edge_ink_frac = float(e_hits) / float(e_tot)
+
             in_pts = seg + normal[None, :] * 8.0
             out_pts = seg - normal[None, :] * 8.0
             valid = (
@@ -333,12 +430,21 @@ def _score_quad(pts: np.ndarray, angle_score: float, grad_map: np.ndarray, lab_f
                 & (out_pts[:, 1] < h)
             )
             if np.any(valid):
-                diff = np.linalg.norm(
-                    lab_f32[in_pts[valid, 1].astype(int), in_pts[valid, 0].astype(int)]
-                    - lab_f32[out_pts[valid, 1].astype(int), out_pts[valid, 0].astype(int)],
-                    axis=1,
-                )
+                in_lab_pts = lab_f32[in_pts[valid, 1].astype(int), in_pts[valid, 0].astype(int)]
+                out_lab_pts = lab_f32[out_pts[valid, 1].astype(int), out_pts[valid, 0].astype(int)]
+                in_ring_lab.append(in_lab_pts)
+                out_ring_lab.append(out_lab_pts)
+                diff = np.linalg.norm(in_lab_pts - out_lab_pts, axis=1)
                 contrast_scores.append(float(np.clip(np.mean(diff) / 45.0, 0.0, 1.0)))
+                if not is_border_edge and len(in_lab_pts) >= 6:
+                    k_e = max(3, int(len(in_lab_pts) * 0.40))
+                    e_in = in_lab_pts[np.argsort(in_lab_pts[:, 0])[-k_e:]]
+                    e_out = out_lab_pts[np.argsort(out_lab_pts[:, 0])[-k_e:]]
+                    e_de = float(np.linalg.norm(np.median(e_in, axis=0) - np.median(e_out, axis=0)))
+                    if e_de < 6.5:
+                        same_paper_edges += 1
+                    if e_de < 7.5 and edge_ink_frac > 0.10:
+                        ink_cut_paper_edges += 1
 
     mean_edge = float(np.mean(edge_scores)) if edge_scores else 0.0
     min_edge = float(np.min(edge_scores)) if edge_scores else 0.0
@@ -347,10 +453,33 @@ def _score_quad(pts: np.ndarray, angle_score: float, grad_map: np.ndarray, lab_f
         np.sum((pts[:, 0] <= 3.0) | (pts[:, 0] >= w - 4.0) | (pts[:, 1] <= 3.0) | (pts[:, 1] >= h - 4.0))
     )
     area_score = float(np.clip(area_ratio, 0.05, 0.90) ** 0.25)
-    penalty = 0.12 * border_touch + 0.07 * max(0, border_corners - 1)
+    # Soften border_touch penalty when only 1-2 edges touch frame (e.g. tall receipt)
+    penalty = 0.07 * border_touch + 0.06 * max(0, border_corners - 2)
 
-    # Inner-photo / dark-graphic guard: reject dark regions (e.g. ID photo/shirt)
-    # surrounded by bright white paper
+    # 1. Ink-crossing penalty: penalize edges slicing through printed characters
+    if ink_total > 0:
+        ink_frac = float(ink_hits) / float(ink_total)
+        if ink_frac > 0.10:
+            penalty += min(0.55, 0.18 + (ink_frac - 0.10) * 2.5)
+
+    # 2. Paper-continuity guard: compare brightest 40% Lab pixels inside vs outside rings
+    if in_ring_lab and out_ring_lab:
+        in_all = np.concatenate(in_ring_lab, axis=0)
+        out_all = np.concatenate(out_ring_lab, axis=0)
+        if len(in_all) >= 10 and len(out_all) >= 10:
+            k_in = max(4, int(len(in_all) * 0.40))
+            k_out = max(4, int(len(out_all) * 0.40))
+            in_top = in_all[np.argsort(in_all[:, 0])[-k_in:]]
+            out_top = out_all[np.argsort(out_all[:, 0])[-k_out:]]
+            delta_e = float(np.linalg.norm(np.median(in_top, axis=0) - np.median(out_top, axis=0)))
+            if delta_e < 4.5:
+                penalty += 0.25 * (1.0 - delta_e / 4.5)
+    if same_paper_edges >= 2:
+        penalty += 0.30
+    if ink_cut_paper_edges >= 1:
+        penalty += 0.25
+
+    # 3. Inner-photo / dark-graphic guard
     if area_ratio < 0.55:
         mask_in = np.zeros((h, w), dtype=np.uint8)
         cv2.fillPoly(mask_in, [pts.astype(np.int32)], 255)
@@ -441,6 +570,11 @@ def detect_corners(image_input, return_steps: bool = False):
     sat_high = np.where(hsv[:, :, 1] > 22, np.uint8(255), np.uint8(0))
     sat_high_fg = _orient_foreground_mask(cv2.morphologyEx(sat_high, cv2.MORPH_CLOSE, k9))
 
+    # Bright-colored card mask: separates pastel/light documents from both white bg and dark objects
+    pastel_fg = _orient_foreground_mask(
+        cv2.morphologyEx(np.where((lab_dist > 10.0) & (l_ch > 150), np.uint8(255), np.uint8(0)), cv2.MORPH_CLOSE, k9)
+    )
+
     gc_scale = max(work_w, work_h) / 220.0
     gc_small = cv2.resize(
         resized,
@@ -450,7 +584,7 @@ def detect_corners(image_input, return_steps: bool = False):
     gc_fg = _grabcut_mask(gc_small, work_w, work_h)
 
     tagged: list[tuple[np.ndarray, float, np.ndarray]] = []
-    cue_maps = [canny_auto, canny_sens, grad_bin, otsu_fg, sat_fg, sat_high_fg, dist_fg, dist_low_fg]
+    cue_maps = [canny_auto, canny_sens, grad_bin, otsu_fg, sat_fg, sat_high_fg, dist_fg, dist_low_fg, pastel_fg]
     if gc_fg is not None:
         cue_maps.append(gc_fg)
 
@@ -491,9 +625,13 @@ def detect_corners(image_input, return_steps: bool = False):
             "detected_contour": _draw_detected_contour(image, fallback),
         }
 
+    ink_mask = cv2.adaptiveThreshold(
+        l_ch, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 21, 10
+    )
+
     best_pts, best_score, best_map = None, -1.0, canny_auto
     for pts, ang, src_map in deduped:
-        score = _score_quad(pts, ang, grad_map, lab_f32)
+        score = _score_quad(pts, ang, grad_map, lab_f32, ink_mask=ink_mask)
         if score > best_score:
             best_score, best_pts, best_map = score, pts, src_map
 
@@ -510,7 +648,12 @@ def detect_corners(image_input, return_steps: bool = False):
     border_paper_frac = float(np.mean((border_l > 185) & (border_s < 40)))
     if best_pts is not None and border_paper_frac > 0.60:
         if (cv2.contourArea(best_pts) / img_area) < 0.75:
-            best_pts = None
+            # Reject dark interior sub-crops (e.g. photo/shirt) inside a full-frame white card,
+            # while allowing bright/pastel cards on a pure white studio background
+            m_in = np.zeros((work_h, work_w), dtype=np.uint8)
+            cv2.fillPoly(m_in, [best_pts.astype(np.int32)], 255)
+            if float(np.mean(l_ch[m_in > 0])) < 140.0:
+                best_pts = None
 
     if best_pts is None or best_score < 0.20:
         fallback = _default_inset_corners(orig_h, orig_w)
@@ -521,6 +664,8 @@ def detect_corners(image_input, return_steps: bool = False):
             "edge_map": canny_auto,
             "detected_contour": _draw_detected_contour(image, fallback),
         }
+
+    best_pts = _trim_dark_corner_slivers(best_pts, l_ch, ink_mask)
 
     scale_xy = np.array([orig_w / float(work_w), orig_h / float(work_h)], dtype=np.float32)
     final_pts = order_points(best_pts * scale_xy)
@@ -615,6 +760,14 @@ def warp_from_corners(image: np.ndarray, corners: list | np.ndarray) -> np.ndarr
             max_h = max(1, int(round(max_w / true_ratio)))
         else:
             max_w = max(1, int(round(max_h * true_ratio)))
+
+    # Ensure small/thumbnail crops upscale cleanly to a readable minimum resolution
+    min_long_side = 800
+    long_side = max(max_w, max_h)
+    if 0 < long_side < min_long_side:
+        up = float(min_long_side) / float(long_side)
+        max_w = max(1, int(round(max_w * up)))
+        max_h = max(1, int(round(max_h * up)))
 
     dst = np.array([[0, 0], [max_w - 1, 0], [max_w - 1, max_h - 1], [0, max_h - 1]], dtype="float32")
     M = cv2.getPerspectiveTransform(rect, dst)
