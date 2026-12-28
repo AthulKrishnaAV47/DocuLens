@@ -939,7 +939,7 @@ def api_job_download(job_id: str):
                     download_name=f"{base_stem}_{preset}.pdf",
                 )
 
-            ok, buf = cv2.imencode(".jpg", enhanced, [cv2.IMWRITE_JPEG_QUALITY, 92])
+            ok, buf = cv2.imencode(".jpg", enhanced, [cv2.IMWRITE_JPEG_QUALITY, 95])
             if not ok:
                 return jsonify({"error": "Failed to encode JPG output."}), 500
             return send_file(
@@ -985,7 +985,7 @@ def api_job_download(job_id: str):
             download_name=f"{base_stem}_{preset}.pdf",
         )
 
-    ok, buf = cv2.imencode(".jpg", enhanced, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    ok, buf = cv2.imencode(".jpg", enhanced, [cv2.IMWRITE_JPEG_QUALITY, 95])
     if not ok:
         return jsonify({"error": "Failed to encode JPG output."}), 500
     return send_file(
@@ -1162,7 +1162,7 @@ def api_export():
 
     ext = ".jpg" if fmt in ("jpg", "jpeg") else ".png"
     mime = "image/jpeg" if ext == ".jpg" else "image/png"
-    params = [cv2.IMWRITE_JPEG_QUALITY, 92] if ext == ".jpg" else []
+    params = [cv2.IMWRITE_JPEG_QUALITY, 95] if ext == ".jpg" else []
     ok, buf = cv2.imencode(ext, enhanced, params)
     if not ok:
         return jsonify({"error": "Failed to encode output image."}), 500
