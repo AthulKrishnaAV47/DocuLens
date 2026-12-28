@@ -560,13 +560,13 @@ function FinalResult({
                 width: "100%",
                 padding: 10,
                 borderRadius: 8,
-                border: "1px solid var(--border-subtle, #e2e8f0)",
+                border: "1px solid var(--color-border)",
                 fontFamily: "var(--font-mono, monospace)",
                 fontSize: 12.5,
                 lineHeight: 1.5,
                 resize: "vertical",
-                background: "var(--bg-subtle, #f8fafc)",
-                color: "inherit",
+                background: "var(--color-surface-subtle)",
+                color: "var(--color-text)",
               }}
             />
           )}
