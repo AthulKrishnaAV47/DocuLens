@@ -56,13 +56,12 @@ class DocuLensEngine:
             "advice": advice,
         }
 
-    def _estimate_illumination_field(self, img: np.ndarray) -> np.ndarray:
+    def _estimate_illumination_field(self, img: np.ndarray, work_max: float = 600.0) -> np.ndarray:
         """
-        Estimates the smooth 2D illumination surface at a fixed 300px working scale
-        so shadow removal behaves consistently across all image resolutions.
+        Estimates a multi-scale 2D illumination surface at ~600px working scale
+        so narrow fold creases track closely while bold headers are excluded.
         """
         h, w = img.shape[:2]
-        work_max = 300.0
         scale = max(h, w) / work_max
         if scale > 1.0:
             sw = max(1, int(round(w / scale)))
@@ -71,11 +70,11 @@ class DocuLensEngine:
         else:
             small = img
 
-        k_small = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
-        k_large = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19))
-        closed = cv2.morphologyEx(small, cv2.MORPH_CLOSE, k_small)
-        closed = cv2.morphologyEx(closed, cv2.MORPH_CLOSE, k_large)
-        bg_small = cv2.GaussianBlur(closed, (0, 0), sigmaX=15.0, sigmaY=15.0)
+        k_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21))
+        closed = cv2.morphologyEx(small, cv2.MORPH_CLOSE, k_close)
+        fine_bg = cv2.GaussianBlur(closed, (0, 0), sigmaX=8.0, sigmaY=8.0)
+        coarse_bg = cv2.GaussianBlur(closed, (0, 0), sigmaX=24.0, sigmaY=24.0)
+        bg_small = cv2.addWeighted(fine_bg, 0.70, coarse_bg, 0.30, 0)
 
         if scale > 1.0:
             return cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_CUBIC)
@@ -83,12 +82,12 @@ class DocuLensEngine:
 
     def _remove_shadows(self, gray: np.ndarray) -> np.ndarray:
         """Division-based illumination normalization for shadow-free grayscale scans."""
-        bg = self._estimate_illumination_field(gray).astype(np.float32)
+        bg = self._estimate_illumination_field(gray, work_max=360.0).astype(np.float32)
         norm = (gray.astype(np.float32) / np.maximum(bg, 18.0)) * 255.0
         return np.clip(norm, 0, 255).astype(np.uint8)
 
-    def _edge_sharpen(self, l_channel: np.ndarray, amount: float = 0.35) -> np.ndarray:
-        """Sharpens real text/line edges without amplifying flat-paper grain."""
+    def _edge_sharpen(self, l_channel: np.ndarray, amount: float = 0.30) -> np.ndarray:
+        """Cored edge-only sharpening that tightens text strokes without ringing or grain."""
         l_f = l_channel.astype(np.float32)
         blurred = cv2.GaussianBlur(l_f, (0, 0), sigmaX=1.0)
         detail = l_f - blurred
@@ -96,53 +95,72 @@ class DocuLensEngine:
         gx = cv2.Sobel(l_f, cv2.CV_32F, 1, 0, ksize=3)
         gy = cv2.Sobel(l_f, cv2.CV_32F, 0, 1, ksize=3)
         grad = cv2.magnitude(gx, gy)
-        edge_mask = np.clip((grad - 6.0) / 28.0, 0.0, 1.0)
+        # Cored threshold: zero sharpening on flat paper/creases (grad <= 10)
+        edge_mask = np.clip((grad - 10.0) / 30.0, 0.0, 1.0)
 
         return np.clip(l_f + amount * edge_mask * detail, 0, 255).astype(np.uint8)
 
     def apply_color_scan(self, bgr_image: np.ndarray, return_steps: bool = False):
         """
-        Preset 1 (Default): Clean, natural document color scan.
-        - Normalizes uneven lighting primarily via luminance division (preserving
-          colored paper, stamps, and ink hues) with gentle 35% white-balance
-        - Applies mild CLAHE (clipLimit=1.5) for local contrast in shadowed areas
-        - Deepens ink cleanly without black-hat halos or paper-crease artifacts
-        - Applies edge-masked sharpening so small text stays crisp
+        Preset 1 (Default): Clean, neutral-white document color scan.
+        - Pre-denoises L and smooths chroma a/b in Lab to suppress ISO/JPEG speckle
+        - Estimates multi-scale 600px illumination field (0.7 fine + 0.3 coarse)
+        - Applies saturation-gated white balance (95% on paper, ~48% on colored ink)
+        - Uses a soft highlight knee + ink anchor (and mild CLAHE only on low-contrast inputs)
+        - Finishes with noise-gated (cored) edge sharpening
         """
         if len(bgr_image.shape) == 2:
             return self.apply_bw_crisp(bgr_image, return_steps=return_steps)
 
-        # 1. Illumination normalization: 65% luminance-preserving + 35% white-balance
-        bg_bgr = self._estimate_illumination_field(bgr_image).astype(np.float32)
+        # 1. Mild edge-preserving denoise in Lab before normalization
+        lab_in = cv2.cvtColor(bgr_image, cv2.COLOR_BGR2LAB)
+        l_in, a_in, b_in = cv2.split(lab_in)
+        l_den = cv2.bilateralFilter(l_in, d=5, sigmaColor=10, sigmaSpace=10)
+        a_den = cv2.GaussianBlur(a_in, (5, 5), 0)
+        b_den = cv2.GaussianBlur(b_in, (5, 5), 0)
+        denoised_bgr = cv2.cvtColor(cv2.merge([l_den, a_den, b_den]), cv2.COLOR_LAB2BGR)
+
+        # 2. Multi-scale illumination field + saturation-gated white balance
+        bg_bgr = self._estimate_illumination_field(denoised_bgr, work_max=600.0).astype(np.float32)
         bg_floor = np.percentile(bg_bgr, 12, axis=(0, 1)) * 0.65
-        bg_safe = np.maximum(bg_bgr, np.maximum(bg_floor, 24.0))
+        bg_safe = np.maximum(bg_bgr, np.maximum(bg_floor, 40.0))
 
-        bgr_f32 = bgr_image.astype(np.float32)
-        wb_norm = np.clip((bgr_f32 / bg_safe) * 248.0, 0, 255)
+        bgr_f32 = denoised_bgr.astype(np.float32)
+        wb_norm = np.clip((bgr_f32 / bg_safe) * 250.0, 0, 255)
         luma_bg = np.mean(bg_safe, axis=2, keepdims=True)
-        luma_norm = np.clip((bgr_f32 / np.maximum(luma_bg, 24.0)) * 248.0, 0, 255)
+        luma_norm = np.clip((bgr_f32 / np.maximum(luma_bg, 40.0)) * 250.0, 0, 255)
 
-        normalized = np.clip(0.35 * wb_norm + 0.65 * luma_norm, 0, 255).astype(np.uint8)
+        sat = cv2.cvtColor(denoised_bgr, cv2.COLOR_BGR2HSV)[:, :, 1].astype(np.float32) / 255.0
+        wb_weight = (0.95 - 0.47 * np.clip(sat / 0.35, 0.0, 1.0))[:, :, None]
+        normalized = np.clip(wb_weight * wb_norm + (1.0 - wb_weight) * luma_norm, 0, 255).astype(np.uint8)
 
-        # 2. Mild CLAHE on Lab L channel + clean tone curve
+        # 3. Tone mapping in Lab: mild CLAHE only if low-contrast, plus soft highlight knee
         lab = cv2.cvtColor(normalized, cv2.COLOR_BGR2LAB)
         l, a, b = cv2.split(lab)
 
-        clahe = cv2.createCLAHE(clipLimit=1.5, tileGridSize=(8, 8))
-        l_eq = clahe.apply(l)
-        l_blend = cv2.addWeighted(l, 0.55, l_eq, 0.45, 0)
+        contrast_flag = self.analyze_quality(bgr_image)["flags"]["contrast"]
+        if contrast_flag in ("Yellow", "Red"):
+            clahe = cv2.createCLAHE(clipLimit=0.9, tileGridSize=(8, 8))
+            l = cv2.addWeighted(l, 0.60, clahe.apply(l), 0.40, 0)
 
-        l_f = l_blend.astype(np.float32)
+        l_f = l.astype(np.float32)
         black_pt = float(np.percentile(l_f, 1.0))
-        white_pt = max(float(np.percentile(l_f, 94.0)), black_pt + 30.0)
-        l_rel = np.clip((l_f - black_pt * 0.6) / (white_pt - black_pt * 0.6), 0.0, 1.0)
+        white_pt = max(float(np.percentile(l_f, 92.0)), black_pt + 30.0)
+        l_rel = np.clip((l_f - black_pt * 0.55) / (white_pt - black_pt * 0.55), 0.0, 1.0)
 
-        # Subtle S-curve: crisp dark text, clean bright paper
-        l_curved = np.where(l_rel < 0.85, np.power(l_rel / 0.85, 1.15) * 0.85, l_rel)
-        l_u8 = np.clip(l_curved * 255.0, 0, 255).astype(np.uint8)
-        l_sharp = self._edge_sharpen(l_u8, amount=0.35)
+        # Soft highlight knee gently lifts near-white paper (l_rel >= 0.86) without clipping
+        paper_knee = np.clip((l_rel - 0.86) / 0.14, 0.0, 1.0)
+        l_ink = np.where(l_rel < 0.86, np.power(l_rel / 0.86, 1.12) * 0.86, l_rel)
+        l_toned = np.clip((l_ink * (1.0 - 0.35 * paper_knee) + 0.35 * paper_knee) * 255.0, 0, 255).astype(np.uint8)
 
-        final_bgr = cv2.cvtColor(cv2.merge([l_sharp, a, b]), cv2.COLOR_LAB2BGR)
+        l_sharp = self._edge_sharpen(l_toned, amount=0.30)
+
+        # Gently clean residual chroma noise on flat paper while keeping colored ink intact
+        chroma_keep = (1.0 - 0.55 * paper_knee * np.clip(1.0 - sat / 0.25, 0.0, 1.0))
+        a_out = np.clip(128.0 + (a.astype(np.float32) - 128.0) * chroma_keep, 0, 255).astype(np.uint8)
+        b_out = np.clip(128.0 + (b.astype(np.float32) - 128.0) * chroma_keep, 0, 255).astype(np.uint8)
+
+        final_bgr = cv2.cvtColor(cv2.merge([l_sharp, a_out, b_out]), cv2.COLOR_LAB2BGR)
         if return_steps:
             return final_bgr, {"illumination_normalized": normalized}
         return final_bgr
