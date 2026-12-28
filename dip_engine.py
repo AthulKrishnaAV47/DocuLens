@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import io
+import logging
+import os
+import shutil
 import cv2
 import numpy as np
 from PIL import Image
@@ -8,6 +11,70 @@ import pytesseract
 
 # Assumes detection module functions from the detection pipeline
 from detection import _draw_detected_contour, detect_corners, warp_from_corners
+
+logger = logging.getLogger(__name__)
+_tesseract_missing_warned = False
+
+WINDOWS_TESSERACT_CANDIDATES = (
+    r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+    r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+)
+
+
+class OcrUnavailableError(RuntimeError):
+    """Raised when the system Tesseract OCR executable is missing or unavailable."""
+
+
+def _configure_tesseract_cmd() -> str:
+    """
+    Resolves and configures `pytesseract.pytesseract.tesseract_cmd` safely across OSes:
+      1. Explicit `TESSERACT_CMD` environment variable override (highest priority).
+      2. Executable already available via PATH (`shutil.which("tesseract")` or current cmd).
+      3. Standard Windows installation paths (e.g. `C:\\Program Files\\Tesseract-OCR\\tesseract.exe`).
+    Returns the active configured command string.
+    """
+    env_cmd = (os.environ.get("TESSERACT_CMD") or "").strip()
+    if env_cmd:
+        pytesseract.pytesseract.tesseract_cmd = env_cmd
+        return env_cmd
+
+    current_cmd = (getattr(pytesseract.pytesseract, "tesseract_cmd", "") or "").strip()
+    if current_cmd and (os.path.isfile(current_cmd) or shutil.which(current_cmd)):
+        return current_cmd
+
+    which_default = shutil.which("tesseract")
+    if which_default:
+        pytesseract.pytesseract.tesseract_cmd = which_default
+        return which_default
+
+    if os.name == "nt":
+        candidates = (
+            *WINDOWS_TESSERACT_CANDIDATES,
+            os.path.expandvars(r"%LOCALAPPDATA%\Programs\Tesseract-OCR\tesseract.exe"),
+        )
+        for candidate in candidates:
+            if candidate and os.path.isfile(candidate):
+                pytesseract.pytesseract.tesseract_cmd = candidate
+                return candidate
+
+    pytesseract.pytesseract.tesseract_cmd = "tesseract"
+    return "tesseract"
+
+
+# Configure at import time so direct pytesseract usage after importing dip_engine works seamlessly.
+_configure_tesseract_cmd()
+
+
+def _warn_tesseract_missing_once(context: str) -> None:
+    global _tesseract_missing_warned
+    if not _tesseract_missing_warned:
+        _tesseract_missing_warned = True
+        logger.warning(
+            "Tesseract OCR executable not found during %s. "
+            "Install the system Tesseract OCR binary and ensure it is in PATH "
+            "(or set TESSERACT_CMD).",
+            context,
+        )
 
 
 class DocuLensEngine:
@@ -209,6 +276,7 @@ class DocuLensEngine:
 
     def _ocr_score(self, gray: np.ndarray) -> float:
         """Computes sum of word confidences for an orientation candidate."""
+        _configure_tesseract_cmd()
         try:
             data = pytesseract.image_to_data(
                 gray, config="--oem 3 --psm 6", output_type=pytesseract.Output.DICT
@@ -218,15 +286,23 @@ class DocuLensEngine:
                 if str(txt).strip() and float(c) > 25.0
             ]
             return float(sum(confs))
-        except Exception:
+        except pytesseract.TesseractNotFoundError:
+            _warn_tesseract_missing_once("orientation scoring")
+            return 0.0
+        except Exception as exc:
+            logger.debug("OCR orientation scoring skipped: %s", exc)
             return 0.0
 
     def detect_and_fix_orientation(self, image: np.ndarray) -> tuple[np.ndarray, int]:
         """
         Uses Tesseract OSD to detect 90/180/270 degree text orientation, and
         verifies against 0-degree OCR confidence so upright documents are never flipped.
+        Gracefully preserves original orientation if Tesseract or OSD data is unavailable.
         Returns: (oriented_image, rotation_degrees_applied)
         """
+        if image is None or image.size == 0:
+            return image, 0
+        _configure_tesseract_cmd()
         try:
             rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB) if len(image.shape) == 3 else image
             osd = pytesseract.image_to_osd(rgb, output_type=pytesseract.Output.DICT)
@@ -243,62 +319,88 @@ class DocuLensEngine:
                 g_rot = cv2.cvtColor(rotated, cv2.COLOR_BGR2GRAY) if len(rotated.shape) == 3 else rotated
                 if self._ocr_score(g_rot) > self._ocr_score(g_orig) * 1.15:
                     return rotated, angle
-        except Exception:
-            pass
+        except pytesseract.TesseractNotFoundError:
+            _warn_tesseract_missing_once("orientation detection")
+        except pytesseract.TesseractError as exc:
+            logger.warning("Tesseract OSD orientation detection unavailable; keeping original orientation: %s", exc)
+        except Exception as exc:
+            logger.warning("Unexpected error during orientation detection; keeping original orientation: %s", exc)
         return image, 0
 
     def extract_ocr_text(self, image: np.ndarray) -> str:
         """
         Extracts clean, readable text using resolution upscaling, shadow/watermark
         cleanup, and confidence-filtered line reconstruction via Tesseract.
+        Raises OcrUnavailableError if the system Tesseract executable is missing.
         """
-        try:
-            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image
-            h, w = gray.shape[:2]
-            if max(h, w) < 1200:
-                scale = min(2.5, 1400.0 / max(h, w, 1))
-                gray = cv2.resize(
-                    gray,
-                    (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
-                    interpolation=cv2.INTER_CUBIC,
-                )
+        if image is None or image.size == 0:
+            return ""
 
-            norm = self._remove_shadows(gray)
+        _configure_tesseract_cmd()
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image
+        h, w = gray.shape[:2]
+        if max(h, w) < 1200:
+            scale = min(2.5, 1400.0 / max(h, w, 1))
+            gray = cv2.resize(
+                gray,
+                (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+                interpolation=cv2.INTER_CUBIC,
+            )
+
+        norm = self._remove_shadows(gray)
+        try:
             data = pytesseract.image_to_data(
                 norm, config="--oem 3 --psm 6", output_type=pytesseract.Output.DICT
             )
-            lines: dict[tuple, list[str]] = {}
-            for blk, par, ln, txt, conf in zip(
-                data.get("block_num", []),
-                data.get("par_num", []),
-                data.get("line_num", []),
-                data.get("text", []),
-                data.get("conf", []),
-            ):
-                word = str(txt).strip()
-                if not word or float(conf) < 55.0:
-                    continue
-                key = (blk, par, ln)
-                lines.setdefault(key, []).append(word)
+        except pytesseract.TesseractNotFoundError as exc:
+            _warn_tesseract_missing_once("text extraction")
+            raise OcrUnavailableError(
+                "Tesseract OCR engine is not installed or not found in PATH. "
+                "Install the system Tesseract OCR binary to enable text extraction."
+            ) from exc
+        except pytesseract.TesseractError as exc:
+            logger.warning("Tesseract OCR execution failed: %s", exc)
+            raise RuntimeError("OCR engine failed to process this document.") from exc
 
-            rendered = [" ".join(words) for words in lines.values() if words]
-            return "\n".join(rendered).strip()
-        except Exception:
-            return ""
+        lines: dict[tuple, list[str]] = {}
+        for blk, par, ln, txt, conf in zip(
+            data.get("block_num", []),
+            data.get("par_num", []),
+            data.get("line_num", []),
+            data.get("text", []),
+            data.get("conf", []),
+        ):
+            word = str(txt).strip()
+            try:
+                conf_val = float(conf)
+            except (TypeError, ValueError):
+                continue
+            if not word or conf_val < 55.0:
+                continue
+            key = (blk, par, ln)
+            lines.setdefault(key, []).append(word)
+
+        rendered = [" ".join(words) for words in lines.values() if words]
+        return "\n".join(rendered).strip()
 
     def export_searchable_pdf(self, image: np.ndarray) -> bytes:
         """
         Generates a searchable PDF with an embedded OCR text layer via Tesseract,
-        falling back to a standard raster PDF if OCR fails.
+        logging a warning and falling back to a standard raster PDF if Tesseract is unavailable.
         """
+        _configure_tesseract_cmd()
         rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB) if len(image.shape) == 3 else image
         pil_img = Image.fromarray(rgb)
         try:
             pdf_bytes = pytesseract.image_to_pdf_or_hocr(pil_img, extension="pdf")
             if pdf_bytes:
                 return bytes(pdf_bytes)
-        except Exception:
-            pass
+        except pytesseract.TesseractNotFoundError:
+            _warn_tesseract_missing_once("searchable PDF export")
+        except pytesseract.TesseractError as exc:
+            logger.warning("Tesseract searchable PDF generation failed; falling back to raster PDF: %s", exc)
+        except Exception as exc:
+            logger.warning("Unexpected error during searchable PDF export; falling back to raster PDF: %s", exc)
         buf = io.BytesIO()
         pil_img.convert("RGB").save(buf, format="PDF", resolution=150.0)
         return buf.getvalue()

@@ -38,7 +38,7 @@ from auth_boundary import (  # noqa: E402
 )
 from db import DatabaseError  # noqa: E402
 from detection import detect_corners  # noqa: E402
-from dip_engine import _engine, process_scan  # noqa: E402
+from dip_engine import OcrUnavailableError, _engine, process_scan  # noqa: E402
 from job_manager import JobManager  # noqa: E402
 from pipeline_runner import (  # noqa: E402
     build_initial_stages,
@@ -860,7 +860,12 @@ def api_job_ocr(job_id: str):
             enhanced = cv2.imread(str(local_final), cv2.IMREAD_UNCHANGED)
             if enhanced is None:
                 return jsonify({"error": "Could not load final enhanced image."}), 500
-            text = _engine.extract_ocr_text(enhanced)
+            try:
+                text = _engine.extract_ocr_text(enhanced)
+            except OcrUnavailableError as exc:
+                return jsonify({"error": str(exc), "code": "ocr_unavailable"}), 503
+            except RuntimeError as exc:
+                return jsonify({"error": str(exc), "code": "ocr_failed"}), 500
     else:
         job = job_manager.get_job_with_owner(job_id)
         deny = authorize_job_access(principal, job)
@@ -877,7 +882,12 @@ def api_job_ocr(job_id: str):
         enhanced = cv2.imread(str(final_path), cv2.IMREAD_UNCHANGED)
         if enhanced is None:
             return jsonify({"error": "Could not load final enhanced image."}), 500
-        text = _engine.extract_ocr_text(enhanced)
+        try:
+            text = _engine.extract_ocr_text(enhanced)
+        except OcrUnavailableError as exc:
+            return jsonify({"error": str(exc), "code": "ocr_unavailable"}), 503
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc), "code": "ocr_failed"}), 500
 
     words = text.split() if text else []
     return jsonify({

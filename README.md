@@ -37,3 +37,33 @@ cd frontend && npm run dev
 # Run 150-image detection & enhancement evaluation
 uv run python test_pipeline.py
 ```
+
+
+## OCR Setup (Tesseract Requirement)
+
+DocuLens uses **Tesseract OCR** via the Python `pytesseract` wrapper for:
+- Text extraction (`GET /api/jobs/<job_id>/ocr`)
+- Automatic document orientation detection (Tesseract OSD)
+- Searchable PDF export (with automatic fallback to standard raster PDF if Tesseract is unavailable)
+
+> **Important:** Installing the Python package `pytesseract` alone is **not** sufficient. You must also install the system **Tesseract OCR executable** and ensure it is available on your `PATH` (or set the `TESSERACT_CMD` environment variable). If the system binary is missing, `GET /api/jobs/<job_id>/ocr` returns `HTTP 503 Service Unavailable` (`code: "ocr_unavailable"`).
+
+### Install System Tesseract Executable
+- **Windows:**
+  ```powershell
+  winget install UB-Mannheim.TesseractOCR
+  ```
+  Ensure `C:\Program Files\Tesseract-OCR` is on `PATH`, or set `$env:TESSERACT_CMD = "C:\Program Files\Tesseract-OCR\tesseract.exe"`.
+- **Ubuntu / Debian (and Cloud Run Docker images):**
+  ```bash
+  sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd
+  ```
+- **macOS:**
+  ```bash
+  brew install tesseract
+  ```
+
+### Verify Installation
+```powershell
+tesseract --version
+```

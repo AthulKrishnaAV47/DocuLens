@@ -4,4 +4,5 @@ opencv-python
 numpy
 scipy
 scikit-image
+pytesseract>=0.3.13
 firebase-admin>=6.5.0
